@@ -65,6 +65,17 @@ const SHORTCUT_MAP: Record<string, string> = {
   s: '/settings',
 };
 
+// ── Last-rendered shell, for instant loading states ─────────────────────────
+// Every page renders its own AppShell, so while the next page is loading the
+// route's loading.tsx shows <AppShellLoading>: the same sidebar and top bar,
+// drawn from the props the previous page used, around a content skeleton.
+// The props are recorded only in the browser (in an effect), never during
+// server rendering, where a module-level value would be shared between users.
+type ShellProps = Omit<AppShellProps, 'children'>;
+let lastShell: ShellProps | null = null;
+const shellListeners = new Set<() => void>();
+const subscribeShell = (cb: () => void) => { shellListeners.add(cb); return () => { shellListeners.delete(cb); }; };
+
 interface AppShellProps {
   children: React.ReactNode;
   orgName?: string;
@@ -106,6 +117,16 @@ export function AppShell({
 
   // Close the mobile drawer whenever the user navigates to a new page.
   useEffect(() => { setMobileNavOpen(false); }, [pathname]);
+
+  // Remember this shell so the next page's loading state can draw it at once.
+  const orgsKey = availableOrgs.map(o => o.org_code).join(',');
+  useEffect(() => {
+    if (!orgId) return; // the loading shell itself passes no orgId; don't let it overwrite the real one
+    lastShell = { orgName, orgId, userEmail, userName, userAvatar, userRole, isAdmin, availableOrgs, currentOrgCode };
+    shellListeners.forEach(l => l());
+    // availableOrgs is read through orgsKey so a new array with the same orgs does not re-run this.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orgName, orgId, userEmail, userName, userAvatar, userRole, isAdmin, orgsKey, currentOrgCode]);
 
   function toggleCollapsed() {
     const next = !readSidebarCollapsed();
@@ -426,5 +447,68 @@ export function AppShell({
       <AiAdvisor orgCode={currentOrgCode} orgId={orgId} orgName={orgName} />
     </div>
     </OrgProvider>
+  );
+}
+
+/**
+ * The loading state for every signed-in page (used by each route's
+ * loading.tsx). Shows the shell the user was just looking at, with a content
+ * skeleton, the moment a link is clicked; the real page replaces it as soon as
+ * the server answers. On a first visit there is no previous shell yet, so a
+ * neutral placeholder with the same proportions is shown instead.
+ */
+export function AppShellLoading() {
+  const shell = useSyncExternalStore(subscribeShell, () => lastShell, () => null);
+  if (!shell) return <ShellPlaceholder />;
+  // No orgId: the team panel and its background requests wait for the real page.
+  return <AppShell {...shell} orgId={undefined}><PageSkeleton /></AppShell>;
+}
+
+function Bar({ w, h = 12, className = '' }: { w: number | string; h?: number; className?: string }) {
+  return <span aria-hidden className={`block rounded-sm bg-elevated motion-safe:animate-pulse ${className}`} style={{ width: w, height: h }} />;
+}
+
+function PageSkeleton() {
+  return (
+    <div className="px-6 md:px-8 py-6" role="status" aria-live="polite">
+      <span className="sr-only">Loading…</span>
+      <Bar w={140} h={10} className="mb-4" />
+      <Bar w={260} h={30} className="mb-4" />
+      <Bar w="min(560px, 90%)" className="mb-2" />
+      <Bar w="min(420px, 70%)" className="mb-7" />
+      <div className="grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))' }}>
+        {[0, 1, 2].map(i => (
+          <div key={i} className="bg-surface border border-hairline rounded-md p-5">
+            <Bar w="45%" className="mb-4" />
+            <Bar w="90%" className="mb-2.5" />
+            <Bar w="75%" className="mb-2.5" />
+            <Bar w="60%" />
+          </div>
+        ))}
+      </div>
+      <div className="bg-surface border border-hairline rounded-md p-5 mt-4">
+        <Bar w="30%" className="mb-5" />
+        {[0, 1, 2, 3, 4].map(i => <Bar key={i} w={`${92 - i * 6}%`} className="mb-3.5" />)}
+      </div>
+    </div>
+  );
+}
+
+function ShellPlaceholder() {
+  return (
+    <div className="flex min-h-screen bg-page">
+      <aside aria-hidden className="hidden md:flex flex-col fixed inset-y-0 left-0 w-56 border-r border-hairline bg-surface px-4 pt-4">
+        <div className="flex items-center gap-2 mb-6">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/fundir-mark.png" alt="" className="w-7 h-7 object-contain" />
+          <span className="text-h3 font-semibold tracking-tight text-primary">Fundir</span>
+        </div>
+        {[70, 55, 62, 48, 66, 52, 58, 44].map((w, i) => <Bar key={i} w={`${w}%`} className="mb-4" />)}
+      </aside>
+      <div className="flex-1 min-w-0 flex flex-col min-h-screen w-full md:ml-56">
+        <div className="h-12 bg-surface border-b border-hairline" />
+        <PageSkeleton />
+      </div>
+    </div>
   );
 }

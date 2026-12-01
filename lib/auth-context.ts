@@ -1,3 +1,4 @@
+import { cache } from 'react';
 import { cookies } from 'next/headers';
 import { createServerClient as createSSRClient } from '@supabase/ssr';
 import { createServerClient } from '@/lib/supabase';
@@ -22,7 +23,14 @@ export interface AuthContext {
   realAdmin: { id: string; email: string } | null;
 }
 
-export async function getAuthContext(): Promise<AuthContext | null> {
+/**
+ * Who is signed in, which organization they are working in, and their profile.
+ * Wrapped in React's cache(), so every call during one server render (page,
+ * nested server components) shares one lookup instead of repeating it.
+ */
+export const getAuthContext = cache(loadAuthContext);
+
+async function loadAuthContext(): Promise<AuthContext | null> {
   const cookieStore = await cookies();
 
   // Use SSR client (reads session from cookies, not service role)
@@ -62,12 +70,15 @@ export async function getAuthContext(): Promise<AuthContext | null> {
   // While impersonating, the admin sees the target's (non-admin) view.
   const isAdmin = impersonating ? false : realIsAdmin;
 
-  // The effective person's profile (from onboarding), OAuth metadata as fallback.
-  const { data: profile } = await db
-    .from('profiles')
-    .select('first_name, display_name, avatar_url')
-    .eq('user_id', user.id)
-    .maybeSingle();
+  // The effective person's profile (from onboarding), OAuth metadata as fallback,
+  // and their organization(s). These lookups don't depend on each other, so they
+  // run together: one database round trip instead of two or three in a row.
+  const [{ data: profile }, adminOrgs, adminMembership, userMembership] = await Promise.all([
+    db.from('profiles').select('first_name, display_name, avatar_url').eq('user_id', user.id).maybeSingle(),
+    isAdmin ? db.from('organizations').select('id, name, org_code').order('name') : Promise.resolve(null),
+    isAdmin ? db.from('user_organizations').select('org_id').eq('user_id', user.id).single() : Promise.resolve(null),
+    isAdmin ? Promise.resolve(null) : db.from('user_organizations').select('org_id, role, organizations(id, name, org_code)').eq('user_id', user.id).single(),
+  ]);
   const meta = (user.user_metadata ?? {}) as {
     name?: string; full_name?: string; avatar_url?: string; picture?: string;
   };
@@ -77,12 +88,7 @@ export async function getAuthContext(): Promise<AuthContext | null> {
   const avatarUrl = profile?.avatar_url || meta.avatar_url || meta.picture || null;
 
   if (isAdmin) {
-    const { data: allOrgs } = await db
-      .from('organizations')
-      .select('id, name, org_code')
-      .order('name');
-
-    const orgs = allOrgs ?? [];
+    const orgs = adminOrgs?.data ?? [];
 
     // Admin can override which org they're viewing via cookie
     const adminOrgCode = cookieStore.get('admin_org')?.value;
@@ -90,11 +96,7 @@ export async function getAuthContext(): Promise<AuthContext | null> {
 
     if (!selectedOrg) {
       // Default to admin's own org membership, else first org
-      const { data: membership } = await db
-        .from('user_organizations')
-        .select('org_id')
-        .eq('user_id', user.id)
-        .single();
+      const membership = adminMembership?.data ?? null;
       selectedOrg = (membership ? orgs.find(o => o.id === membership.org_id) : null) ?? orgs[0] ?? null;
     }
 
@@ -115,13 +117,8 @@ export async function getAuthContext(): Promise<AuthContext | null> {
     };
   }
 
-  // Regular user (or an impersonated target): look up their single org.
-  const { data: membership } = await db
-    .from('user_organizations')
-    .select('org_id, role, organizations(id, name, org_code)')
-    .eq('user_id', user.id)
-    .single();
-
+  // Regular user (or an impersonated target): their single org, fetched above.
+  const membership = userMembership?.data ?? null;
   if (!membership) return null;
 
   const org = membership.organizations as unknown as { id: string; name: string; org_code: string };

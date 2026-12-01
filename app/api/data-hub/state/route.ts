@@ -28,12 +28,19 @@ export async function GET() {
   }
 
   try {
+    // The OneDrive read, the connection-health row and the index count don't
+    // depend on each other, so they run side by side rather than in sequence.
     const startedAt = Date.now();
-    const state = await getHubState(token, ctx.orgCode);
-    const graphMs = Date.now() - startedAt;
-
-    // Connection-health metadata (getValidToken already refreshed if needed).
-    const integration = await getIntegration(ctx.orgCode, 'microsoft');
+    const [state, integration, index] = await Promise.all([
+      getHubState(token, ctx.orgCode).then(s => ({ ...s, graphMs: Date.now() - startedAt })),
+      // Connection-health metadata (getValidToken already refreshed if needed).
+      getIntegration(ctx.orgCode, 'microsoft'),
+      // Which documents Fundir has actually read into the advisor's knowledge
+      // base, so the table can show a real "Indexed" state instead of a guess.
+      // Paged, so an index past 1,000 passages still reports every read document.
+      listIndexedDocuments(ctx.orgId),
+    ]);
+    const graphMs = state.graphMs;
     const expiresAt = integration?.token_expires_at ?? null;
     const msToExpiry = expiresAt ? new Date(expiresAt).getTime() - Date.now() : null;
     const tokenStatus =
@@ -42,10 +49,6 @@ export async function GET() {
       : msToExpiry < 24 * 3600_000  ? 'expiring'
       :                               'valid';
 
-    // Which documents Fundir has actually read into the advisor's knowledge
-    // base, so the table can show a real "Indexed" state instead of a guess.
-    // Paged, so an index past 1,000 passages still reports every read document.
-    const index = await listIndexedDocuments(ctx.orgId);
     const indexedDocIds = Array.from(index.docIds);
 
     return NextResponse.json({

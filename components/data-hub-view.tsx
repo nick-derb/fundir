@@ -220,26 +220,53 @@ export function DataHubView({ orgName, userEmail, demo }: { orgName: string; use
   const [consent, setConsent]     = useState(true);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const load = useCallback(async () => {
+  // Reading the folder from Microsoft 365 takes a moment, so the last copy this
+  // tab saw is shown at once and refreshed in the background ("Updating…").
+  // sessionStorage: per tab, cleared when the tab closes, never sent anywhere.
+  const cacheKey = `fundir-hub-state:${orgName}`;
+  const [stale, setStale] = useState(false);
+  const applyState = useCallback((res: Record<string, never>) => {
+    setConnected(!!res.connected);
+    setDocs(res.documents ?? []);
+    setRows(res.rows ?? []);
+    setIndexed(new Set<string>(res.indexedDocIds ?? []));
+    setCorpus(res.corpus ?? { documents: 0, chunks: 0 });
+    setDocsUrl(res.docsUrl ?? null);
+    setWbUrl(res.workbookUrl ?? null);
+    setLocation(res.location ?? null);
+  }, []);
+
+  const load = useCallback(async (fromCache = false) => {
+    if (fromCache && !demo) {
+      let cached: Record<string, never> | null = null;
+      try { const raw = sessionStorage.getItem(cacheKey); cached = raw ? JSON.parse(raw) : null; } catch { cached = null; }
+      if (cached?.connected) {
+        await Promise.resolve();
+        applyState(cached);
+        setStale(true);
+        setLoading(false);
+      }
+    }
     try {
       const res = demo ? demo.state as Record<string, never> : await fetch('/api/data-hub/state').then(r => r.json());
       if (res.error) throw new Error(res.error);
-      setConnected(!!res.connected);
-      setDocs(res.documents ?? []);
-      setRows(res.rows ?? []);
-      setIndexed(new Set<string>(res.indexedDocIds ?? []));
-      setCorpus(res.corpus ?? { documents: 0, chunks: 0 });
-      setDocsUrl(res.docsUrl ?? null);
-      setWbUrl(res.workbookUrl ?? null);
-      setLocation(res.location ?? null);
+      applyState(res);
+      setError('');
+      if (!demo && res.connected) {
+        try {
+          const raw = JSON.stringify(res);
+          if (raw.length < 2_000_000) sessionStorage.setItem(cacheKey, raw);
+        } catch { /* storage full or blocked: the page still works, just without the instant copy */ }
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load the data hub');
     } finally {
       setLoading(false);
+      setStale(false);
     }
-  }, [demo]);
+  }, [demo, cacheKey, applyState]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(true); }, [load]);
 
   // ── Upload + live indexing ────────────────────────────────────────────────
   async function uploadFiles(files: File[]) {
@@ -679,7 +706,10 @@ export function DataHubView({ orgName, userEmail, demo }: { orgName: string; use
                     Newest first{colFilter ? ` · ${COLLECTIONS.find(c => c.key === colFilter)!.label}` : ', across every collection'}{unreadOnly ? ' · not read yet' : ''}
                   </p>
                 </div>
-                <span className="fd-eyebrow text-tertiary whitespace-nowrap tabular-nums">{Math.min(visible.length, tableDocs.length)} of {tableDocs.length}</span>
+                <span className="fd-eyebrow text-tertiary whitespace-nowrap tabular-nums inline-flex items-center gap-2">
+                  {stale && <span className="inline-flex items-center gap-1 normal-case tracking-normal"><Loader2 className="w-3 h-3 animate-spin" />Updating…</span>}
+                  {Math.min(visible.length, tableDocs.length)} of {tableDocs.length}
+                </span>
               </div>
               {/* Fixed layout so a long file name truncates instead of widening the page on a phone. */}
               <table className="w-full border-collapse table-fixed">
