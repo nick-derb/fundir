@@ -49,6 +49,22 @@ export const WEIGHT_FIELDS: Array<{ key: keyof MatchWeights; label: string; desc
 
 export const WEIGHT_KEYS = WEIGHT_FIELDS.map(f => f.key);
 
+/**
+ * A match's composite under an organization's own weights — the same arithmetic
+ * as recompute_match_composites, so the score stored with a match, the number in
+ * its recommendation and a later Settings recompute all agree. Takes the 0–100
+ * sub-scores computeMatchScore returns.
+ */
+export function blendComposite(
+  s: { semantic: number; eligibility: number; financial_990: number; funder_affinity?: number; strategic: number; historical: number },
+  w: MatchWeights,
+): number {
+  if (!s.semantic && !s.eligibility && !s.financial_990 && !s.strategic && !s.historical) return 0;   // hard-zeroed by the matcher
+  const c = (s.semantic * w.semantic + s.eligibility * w.eligibility + s.financial_990 * w.financial
+    + (s.funder_affinity ?? 35) * w.affinity + s.strategic * w.strategic + s.historical * w.historical) / 100;
+  return Math.min(100, Math.max(0, c));
+}
+
 export function weightSum(w: MatchWeights): number {
   return WEIGHT_KEYS.reduce((t, k) => t + (Number(w[k]) || 0), 0);
 }

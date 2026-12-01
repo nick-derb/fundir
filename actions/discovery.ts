@@ -18,7 +18,7 @@ import { getAuthContext } from '@/lib/auth-context';
 import { fetchOrgOutcomeCounts, buildHistoricalWinRates } from '@/lib/win-rate-bayes';
 import { fetchFunderWinRateSummary, buildFoundationHistoricalRates } from '@/lib/funder-win-rates';
 import { getOrgFinancialProfile } from '@/lib/org-financials';
-import { getMatchConfig, recomputeComposites, applyLearnedWeights } from '@/lib/match-config';
+import { getMatchConfig, recomputeComposites, applyLearnedWeights, blendComposite, type MatchWeights } from '@/lib/match-config';
 import { getOrgConfig } from '@/lib/config/loader';
 import { loadOrgCraSnapshot } from '@/lib/cra/repo';
 import {
@@ -256,6 +256,16 @@ export async function runDiscovery(params: SearchParams, orgId?: string, orgCode
   // factor, ask range and weight blend come from the organization's own wins and misses.
   const tenant = orgId ? await getTenantProfile(supabase, orgId) : null;
   const success = tenant?.scoring === 'learned' && orgId ? await getSuccessProfile(orgId).catch(() => null) : null;
+  // The organization's own weights (its learned blend, unless set by hand in Settings), so each
+  // stored match's score and the number its recommendation quotes are on the same weights.
+  let orgWeights: MatchWeights | null = null;
+  if (orgId) {
+    try {
+      if (success) await applyLearnedWeights(orgId, success.weights);
+      orgWeights = (await getMatchConfig(orgId)).weights;
+    } catch { /* the engine's built-in weights; the recompute after the run still applies the org's */ }
+  }
+  const onOrgWeights = <T extends ReturnType<typeof computeMatchScore>>(b: T): T => (orgWeights ? { ...b, composite: blendComposite(b, orgWeights) } : b);
   // An organization without a segment searches on its own programs (CYC keeps its existing behavior).
   const allProfiles = !segment?.peer_rules?.keyword_profiles?.length && tenant && tenant.preset !== 'cyc'
     ? profilesFromProgramsOf(baseOrgProfile)
@@ -370,14 +380,15 @@ export async function runDiscovery(params: SearchParams, orgId?: string, orgCode
                 const bd = computeMatchScore(emb, programEmbeddings, fields, stored.agency_code ?? '', stored.aln_codes ?? [], fin, orgProfile, craSnapshot, aff,
                   trackRecordFor(success, fields, stored.funder_id as string | null));
                 if (bd.composite >= MIN_STORE_SCORE) {
+                  const sc = onOrgWeights(bd);
                   await supabase.from('match_results').upsert({
-                    grant_id: existing.id, org_id: orgId, composite_score: bd.composite, semantic_similarity: bd.semantic,
+                    grant_id: existing.id, org_id: orgId, composite_score: sc.composite, semantic_similarity: bd.semantic,
                     eligibility_score: bd.eligibility, financial_score: fin.score, historical_score: bd.historical, strategic_score: bd.strategic,
                     funder_affinity_score: bd.funder_affinity ?? 35, pipeline_stage: 'discovered',
                     eligibility_flags: getEligibilityFlags(fields, orgProfile), financial_signals: fin.signals,
-                    recommendation: recommendationFor(bd, fields, orgProfile),
+                    recommendation: recommendationFor(sc, fields, orgProfile),
                   }, { onConflict: 'grant_id,org_id' });
-                  if (bd.composite >= 70) highMatches++; else if (bd.composite >= 40) mediumMatches++;
+                  if (sc.composite >= 70) highMatches++; else if (sc.composite >= 40) mediumMatches++;
                 } else belowThreshold++;
               }
             }
@@ -510,13 +521,14 @@ export async function runDiscovery(params: SearchParams, orgId?: string, orgCode
           // Prefix the recommendation with the matched program so the user
           // sees which of their programs this grant is for — the most
           // valuable signal in the per-program scoring rebuild.
-          const recommendation = recommendationFor(scoreBreakdown, extractedFields, orgProfile);
+          const scored = onOrgWeights(scoreBreakdown);
+          const recommendation = recommendationFor(scored, extractedFields, orgProfile);
           const eligibilityFlags = getEligibilityFlags(extractedFields, orgProfile);
 
           await supabase.from('match_results').upsert({
             grant_id:            insertedGrant.id,
             org_id:              orgId ?? null,
-            composite_score:     scoreBreakdown.composite,
+            composite_score:     scored.composite,
             semantic_similarity: scoreBreakdown.semantic,
             eligibility_score:   scoreBreakdown.eligibility,
             financial_score:     financialResult.score,
@@ -531,8 +543,8 @@ export async function runDiscovery(params: SearchParams, orgId?: string, orgCode
             recommendation,
           });
 
-          if (scoreBreakdown.composite >= 70) highMatches++;
-          else if (scoreBreakdown.composite >= 40) mediumMatches++;
+          if (scored.composite >= 70) highMatches++;
+          else if (scored.composite >= 40) mediumMatches++;
 
         } catch (err) {
           errors.push(`Error processing ${hit.id}: ${String(err)}`);
@@ -547,8 +559,7 @@ export async function runDiscovery(params: SearchParams, orgId?: string, orgCode
       try {
         // Learned mode: the blend from the organization's own history becomes its
         // weights, unless someone set weights by hand in Settings (those always win).
-        if (success) await applyLearnedWeights(orgId, success.weights);
-        const { weights } = await getMatchConfig(orgId);
+        const weights = orgWeights ?? (await getMatchConfig(orgId)).weights;
         await recomputeComposites(orgId, weights);
       } catch (e) {
         errors.push(`Re-score after discovery failed: ${String(e)}`);

@@ -102,7 +102,7 @@ async function computeSuccessProfile(orgId: string): Promise<SuccessProfile> {
 /** The organization's success profile (cached; see revalidateSuccessProfile). */
 export async function getSuccessProfile(orgId: string): Promise<SuccessProfile> {
   try {
-    return await unstable_cache(() => computeSuccessProfile(orgId), ['success-profile-v1', orgId], { tags: [successProfileTag(orgId)], revalidate: 3600 })();
+    return await unstable_cache(() => computeSuccessProfile(orgId), ['success-profile-v2', orgId], { tags: [successProfileTag(orgId)], revalidate: 3600 })();
   } catch {
     // No Next cache (a script) or a cache failure: compute directly.
     return computeSuccessProfile(orgId);
