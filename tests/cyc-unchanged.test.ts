@@ -11,6 +11,7 @@ import { describePath } from '@/lib/network/crossref';
 import { scoreTargetHit } from '@/lib/network/targets';
 import { scorePeerHit } from '@/lib/network/peer-staff';
 import { buildTenantProfile } from '@/lib/tenant/profile';
+import { blendComposite, DEFAULT_MATCH_CONFIG } from '@/lib/match-config';
 import type { ExtractedFields } from '@/types';
 
 const profile = CYC_PROFILE as unknown as OrgMatchProfile;
@@ -32,6 +33,14 @@ describe('CYC grant matching', () => {
       program => ({ score: 0.5, reasons: [`${program}: 3 of 4 won`] }));
     expect(r.historical).toBeCloseTo(50, 5);
     expect(r.trackRecordReasons).toEqual(['Afterschool Programs: 3 of 4 won']);
+  });
+
+  it('stores the same composite as the engine when the weights are the engine\'s own', () => {
+    const programs = [{ programName: 'Afterschool Programs', embedding: emb(1.1), weight: 1 }];
+    const a = computeMatchScore(emb(1), programs, fields, 'ED', ['84.287'], undefined, profile, null, null);
+    expect(blendComposite(a, DEFAULT_MATCH_CONFIG.weights)).toBeCloseTo(a.composite, 9);
+    const shifted = { ...DEFAULT_MATCH_CONFIG.weights, semantic: 27, eligibility: 17, financial: 15, strategic: 14, historical: 15 };
+    expect(blendComposite(a, shifted)).not.toBeCloseTo(a.composite, 3);
   });
 
   it('keeps CYC on classic scoring unless it opts in', () => {

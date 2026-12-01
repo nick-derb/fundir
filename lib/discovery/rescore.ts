@@ -33,7 +33,7 @@ import { resolveOrgMatchProfile } from '@/lib/discovery/org-match-profile';
 import { getTenantProfile } from '@/lib/tenant/resolve';
 import { getSuccessProfile } from '@/lib/success-profile/load';
 import { trackRecordFit } from '@/lib/success-profile/analyze';
-import { applyLearnedWeights, getMatchConfig, recomputeComposites } from '@/lib/match-config';
+import { applyLearnedWeights, getMatchConfig, recomputeComposites, blendComposite, type MatchWeights } from '@/lib/match-config';
 import type { ExtractedFields } from '@/types';
 
 /**
@@ -110,6 +110,15 @@ export async function rescoreOrgCorpus(orgIdInput: string, orgCode: string): Pro
   // Learned mode: the track-record factor comes from the organization's own wins and misses.
   const tenant  = await getTenantProfile(db, orgIdInput);
   const success = tenant.scoring === 'learned' ? await getSuccessProfile(orgIdInput).catch(() => null) : null;
+  // The organization's own weights (its learned blend, unless set by hand in Settings), so each
+  // match's stored score and the number its recommendation quotes are on the same weights.
+  let orgWeights: MatchWeights | null = null;
+  try {
+    if (success) await applyLearnedWeights(orgIdInput, success.weights);
+    orgWeights = (await getMatchConfig(orgIdInput)).weights;
+  } catch (err) {
+    errors.push(`load org weights: ${String(err)}`);
+  }
 
   // Segment-scoped exclusion rules. Without this, rescore would use
   // the matcher's built-in DEFAULT_ lists, which don't carry tenant-
@@ -235,13 +244,14 @@ export async function rescoreOrgCorpus(orgIdInput: string, orgCode: string): Pro
     );
     const ask = Number(extractedFields.award_ceiling ?? extractedFields.award_floor) || null;
     const funderType = grant.funder_id ? 'private_foundation' as const : 'government' as const;
-    const breakdown = computeMatchScore(
+    const engine = computeMatchScore(
       embedding, programEmbeddings, extractedFields,
       grant.agency_code ?? '', grant.aln_codes ?? [],
       financialResult, orgProfile, craSnapshot,
       funderAffinity,
       success ? (program?: string) => trackRecordFit(success, { funderType, ask, program: program ?? null }) : undefined,
     );
+    const breakdown = orgWeights ? { ...engine, composite: blendComposite(engine, orgWeights) } : engine;
 
     const baseRec = generateRecommendation(breakdown, extractedFields, orgProfile);
     const withProgram = breakdown.matchedProgram
@@ -309,8 +319,7 @@ export async function rescoreOrgCorpus(orgIdInput: string, orgCode: string): Pro
   // The scorer applies the engine's built-in weights; bring the composites onto the
   // organization's own weights (its learned blend, unless set by hand in Settings).
   try {
-    if (success) await applyLearnedWeights(orgIdInput, success.weights);
-    const { weights } = await getMatchConfig(orgIdInput);
+    const weights = orgWeights ?? (await getMatchConfig(orgIdInput)).weights;
     await recomputeComposites(orgIdInput, weights);
   } catch (err) {
     errors.push(`recompute under org weights: ${String(err)}`);

@@ -164,8 +164,10 @@ export function analyzeHistory(records: HistoryRecord[], labeled: LabeledMatch[]
     .sort((a, b) => SIZE_BANDS.findIndex(x => x.key === a.key) - SIZE_BANDS.findIndex(x => x.key === b.key));
   const byProgram = cells(decided, r => (r.program ?? '').trim() || null, p => p, baseRate, p => p.toLowerCase());
 
-  // Repeat vs first ask: did the funder already say yes before this ask (or is it a recorded current/past funder)?
-  const knownSet = new Set(known.map(k => normFunder(k.name)).filter(Boolean));
+  // Repeat vs first ask: did the funder already say yes before this ask (or is it a recorded past funder)?
+  // Current funders are left out: an organization usually lists a funder as current because of the very
+  // award being counted here, so counting it as "already said yes" would credit the win to itself.
+  const knownSet = new Set(known.filter(k => k.relationship === 'past').map(k => normFunder(k.name)).filter(Boolean));
   const ordered = [...decided].map((r, i) => ({ r, i })).sort((a, b) => (a.r.date ?? '9999').localeCompare(b.r.date ?? '9999') || a.i - b.i);
   const wonBefore = new Set<string>();
   const rep = { asks: 0, wins: 0 }, first = { asks: 0, wins: 0 };

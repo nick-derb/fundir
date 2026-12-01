@@ -79,6 +79,19 @@ describe('analyzeHistory', () => {
     expect(p.weightBasis.length).toBeGreaterThan(0);
   });
 
+  it('does not count a current funder\'s own award as a repeat ask', () => {
+    // Funders listed as current because of the awards being analyzed: no repeat-ask effect can be read from that.
+    const firstWins = [rec('A Foundation', 'won', 10_000), rec('B Foundation', 'won', 10_000), rec('C Foundation', 'won', 10_000),
+      rec('D Foundation', 'lost', 10_000), rec('E Foundation', 'lost', 10_000), rec('F Foundation', 'lost', 10_000)];
+    const current = ['A Foundation', 'B Foundation', 'C Foundation'].map(name => ({ name, relationship: 'current' as const }));
+    expect(analyzeHistory(firstWins, [], current).relationship).toBeNull();
+    // A past funder asked again is a repeat ask.
+    const past = ['A Foundation', 'D Foundation'].map(name => ({ name, relationship: 'past' as const }));
+    const q = analyzeHistory(firstWins, [], past);
+    expect(q.relationship!.repeat.asks).toBe(2);
+    expect(q.relationship!.repeat.wins).toBe(1);
+  });
+
   it('leaves an organization with no history on the default blend', () => {
     const empty = analyzeHistory([]);
     expect(empty.weights).toEqual(DEFAULT_WEIGHTS);
