@@ -46,10 +46,11 @@ const financialProfileCache  = new Map<string, FinancialCache>();
 
 /**
  * Grants another organization discovered first are shared (grant_opportunities
- * is one corpus) but new to this one. Organizations scored in learned mode get
- * any such grant scored for them; a classic-mode organization (CYC) only for
- * grants that entered the corpus after it became shared, so grants CYC already
- * evaluated (and pruned from its feed) never come back.
+ * is one corpus) but new to this one. Every organization gets any such grant
+ * scored for it — except CYC, whose feed predates the shared corpus and was
+ * curated by hand: CYC only gets grants that entered the corpus after it
+ * became shared, so grants CYC already evaluated (and pruned) never come back,
+ * whichever way CYC's matches are scored.
  */
 const SHARED_CORPUS_SINCE = '2026-12-02T00:00:00Z';
 
@@ -350,7 +351,7 @@ export async function runDiscovery(params: SearchParams, orgId?: string, orgCode
             .single();
           if (existing) {
             // Already in the shared corpus. Score it for this organization if it never was (see SHARED_CORPUS_SINCE).
-            const newToOrg = !!orgId && (tenant?.scoring === 'learned' || String(existing.ingested_at ?? '') >= SHARED_CORPUS_SINCE);
+            const newToOrg = !!orgId && ((!!tenant && tenant.preset !== 'cyc') || String(existing.ingested_at ?? '') >= SHARED_CORPUS_SINCE);
             const { data: mine } = newToOrg
               ? await supabase.from('match_results').select('id').eq('org_id', orgId!).eq('grant_id', existing.id).maybeSingle()
               : { data: { id: 'not-needed' } };
