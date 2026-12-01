@@ -4,6 +4,8 @@ import { createServerClient } from '@/lib/supabase';
 import { getValidToken } from '@/lib/oauth-tokens';
 import { uploadDocument } from '@/lib/data-hub';
 import { previewInstrumentl, commitInstrumentl } from '@/lib/instrumentl-import';
+import { revalidateSuccessProfile } from '@/lib/success-profile/load';
+import { clearTenantCache } from '@/lib/tenant/resolve';
 
 export const maxDuration = 120;
 
@@ -27,6 +29,8 @@ export async function POST(req: NextRequest) {
   try {
     if (!commit) { const { rows: _rows, ...preview } = await previewInstrumentl(db, ctx.orgId, buffer); void _rows; return NextResponse.json({ preview }); }
     const result = await commitInstrumentl(db, ctx.orgId, buffer, { prune });
+    // New history: what Fundir learned from it (success profile, ask range) is recomputed on next use.
+    revalidateSuccessProfile(ctx.orgId); clearTenantCache(ctx.orgId);
     let filed: { name: string; webUrl: string | null } | null = null;
     try {
       const token = await getValidToken(ctx.orgCode, 'microsoft');

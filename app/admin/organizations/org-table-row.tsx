@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Trash2, Copy, Check } from 'lucide-react';
+import { Trash2, Copy, Check, Network } from 'lucide-react';
 import { Pill, MONO } from '@/components/admin/ui';
 
 interface Org {
@@ -20,7 +20,26 @@ export function OrgTableRow({ org, fiscalLabel, timeAgo }: { org: Org; fiscalLab
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [build, setBuild] = useState<string | null>(null);
   const router = useRouter();
+  const isCyc = org.org_code === 'CYC2026';
+
+  /** Run every network-build step for this organization in order (lib/network/bootstrap.ts). */
+  async function buildNetwork() {
+    let step: string | null = 'own_node';
+    try {
+      while (step) {
+        setBuild(`Building: ${step.replace('_', ' ')}…`);
+        const res: Response = await fetch(`/api/network/bootstrap?org=${encodeURIComponent(org.org_code)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ step }) });
+        const b = await res.json();
+        if (!res.ok) throw new Error(b.error ?? 'failed');
+        step = b.next;
+      }
+      setBuild('Network built');
+    } catch (e) {
+      setBuild(`Stopped: ${(e as Error).message}`);
+    }
+  }
 
   async function handleDelete() {
     if (!confirming) { setConfirming(true); return; }
@@ -56,6 +75,9 @@ export function OrgTableRow({ org, fiscalLabel, timeAgo }: { org: Org; fiscalLab
       <td style={{ fontSize: 12, color: '#64748b', whiteSpace: 'nowrap' }}>{timeAgo}</td>
       <td>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          {!isCyc && <button type="button" onClick={buildNetwork} disabled={!!build && build.startsWith('Building')} style={BTN} title="Discover peers, derive the graph, generate and explain leads, score the grant corpus">
+            <Network size={10} />{build ?? 'Build network'}
+          </button>}
           <button type="button" onClick={copy} style={BTN} title="Copy org code">{copied ? <Check size={10} /> : <Copy size={10} />}{copied ? 'Copied' : 'Copy code'}</button>
           <button type="button" onClick={handleDelete} disabled={deleting} style={{ ...BTN, background: confirming ? 'rgba(220,38,38,0.15)' : BTN.background, border: `1px solid ${confirming ? 'rgba(220,38,38,0.4)' : 'rgba(255,255,255,0.1)'}`, color: confirming ? '#ef4444' : '#94a3b8', fontWeight: confirming ? 700 : 500, cursor: deleting ? 'wait' : 'pointer' }}>
             <Trash2 size={10} />{deleting ? 'Deleting…' : confirming ? 'Confirm delete' : 'Delete'}

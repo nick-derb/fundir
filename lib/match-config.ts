@@ -23,7 +23,12 @@ export interface MatchWeights {
 export interface MatchConfig {
   minScore: number;
   weights:  MatchWeights;
+  /** True when the weights are Fundir's learned blend (from the org's grant history), not hand-set in Settings. */
+  learned?: boolean;
 }
+
+/** updated_by marker for weights Fundir derived; anything else was saved by a person. */
+export const LEARNED_BY = 'fundir:learned';
 
 /** The engine's live weights (lib/matching.ts) — an org that never edits keeps
  *  exactly today's behavior. */
@@ -69,11 +74,12 @@ export async function getMatchConfig(orgId: string): Promise<MatchConfig> {
   const db = createServerClient();
   const { data } = await db
     .from('org_match_config')
-    .select('min_score, w_semantic, w_eligibility, w_financial, w_affinity, w_strategic, w_historical')
+    .select('min_score, w_semantic, w_eligibility, w_financial, w_affinity, w_strategic, w_historical, updated_by')
     .eq('org_id', orgId)
     .maybeSingle();
   if (!data) return DEFAULT_MATCH_CONFIG;
   return {
+    learned: String(data.updated_by ?? '').startsWith(LEARNED_BY),
     minScore: Number(data.min_score),
     weights: {
       semantic:    Number(data.w_semantic),
@@ -114,6 +120,31 @@ export async function saveMatchConfig(
 
   const rescored = await recomputeComposites(orgId, w);
   return { rescored };
+}
+
+/**
+ * Store the learned blend as the organization's weights — unless a person has
+ * saved weights in Settings, which always win. Returns true when written.
+ * The caller recomputes composites afterwards.
+ */
+export async function applyLearnedWeights(orgId: string, weights: MatchWeights): Promise<boolean> {
+  if (validateMatchConfig({ minScore: DEFAULT_MATCH_CONFIG.minScore, weights })) return false;
+  const db = createServerClient();
+  const { data: row } = await db.from('org_match_config').select('min_score, updated_by').eq('org_id', orgId).maybeSingle();
+  if (row && !String(row.updated_by ?? '').startsWith(LEARNED_BY)) return false;   // hand-set: leave it
+  const { error } = await db.from('org_match_config').upsert({
+    org_id:        orgId,
+    min_score:     row ? Number(row.min_score) : DEFAULT_MATCH_CONFIG.minScore,
+    w_semantic:    weights.semantic,
+    w_eligibility: weights.eligibility,
+    w_financial:   weights.financial,
+    w_affinity:    weights.affinity,
+    w_strategic:   weights.strategic,
+    w_historical:  weights.historical,
+    updated_at:    new Date().toISOString(),
+    updated_by:    LEARNED_BY,
+  }, { onConflict: 'org_id' });
+  return !error;
 }
 
 /** Recompute composite_score for every match in the org from its stored

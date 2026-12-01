@@ -8,6 +8,10 @@
 // it, and the whole breakdown is stored on the lead so a reader can audit the
 // number without re-running anything. No model is involved anywhere here.
 
+import { YOUTH_CAUSE } from '@/lib/tenant/causes';
+import { CHICAGO_GEO } from '@/lib/tenant/geo';
+import type { TenantProfile } from '@/lib/tenant/profile';
+
 export type Verification = 'verified' | 'probable' | 'inferred';
 export type Confidence = 'Low' | 'Medium' | 'High';
 
@@ -79,15 +83,50 @@ const RELATIONSHIP_CAP = 40;
 const FUNDING_CAP = 50;          // the six funding lines sum to 80; capped so money alone cannot max the score
 const UNCITED_FUNDING_FACTOR = 0.6;
 
-/** CYC's program vocabulary, applied to a grant's stated purpose. Deliberately narrow. */
-export const PROGRAM_TERMS = /after.?school|out.?of.?school|early childhood|pre-?k|head start|educat|mentor|workforce|career|literacy|stem|college|tutor|enrichment|summer|youth development|leadership/i;
-export const POPULATION_TERMS = /\byouth\b|\bchildren\b|\bchild\b|\bteens?\b|young people|young adults|\bstudents?\b|\bkids\b|adolescen|\bfamilies\b/i;
-export const CHICAGO_TERMS = /chicago|illinois|\bil\b|cook county/i;
+/** CYC's program vocabulary, applied to a grant's stated purpose. Deliberately narrow.
+ *  Each tenant has its own (lib/tenant/causes.ts); these are CYC's, kept for callers that predate tenants. */
+export const PROGRAM_TERMS = YOUTH_CAUSE.programTerms;
+export const POPULATION_TERMS = YOUTH_CAUSE.populationTerms;
+export const CHICAGO_TERMS = CHICAGO_GEO.localTerms;
+
+/**
+ * The organization-specific words in a lead's score breakdown and wording:
+ * who "we" are, what counts as local, what the programs and population are
+ * called, and what grant sizes fit. Defaults to CYC's, so a call without a
+ * voice reads exactly as the engine always has.
+ */
+export interface LeadVoice {
+  short: string;
+  possessive: string;
+  localLabel: string;
+  areaLabel: string;
+  programLabel: string;
+  populationLabel: string;
+  ask: { min: number; max: number; softMin: number; softMax: number };
+}
+
+export const CYC_LEAD_VOICE: LeadVoice = {
+  short: 'CYC', possessive: "CYC's", localLabel: 'Chicago / Illinois', areaLabel: 'Chicago-area',
+  programLabel: 'youth / education', populationLabel: 'youth / children / families',
+  ask: { min: 10_000, max: 500_000, softMin: 5_000, softMax: 1_000_000 },
+};
+
+/** A tenant's voice for lead scoring and wording. */
+export function leadVoiceOf(t: Pick<TenantProfile, 'short' | 'possessive' | 'geo' | 'cause' | 'askRange'>): LeadVoice {
+  return {
+    short: t.short, possessive: t.possessive, localLabel: t.geo.localLabel, areaLabel: t.geo.areaLabel,
+    programLabel: t.cause.programLabel, populationLabel: t.cause.populationLabel,
+    ask: { min: t.askRange.min, max: t.askRange.max, softMin: t.askRange.softMin, softMax: t.askRange.softMax },
+  };
+}
+
+/** The mandated hedge when no funding to the organization is on record. */
+export const noFundingText = (short: string) => `No ${short} funding relationship identified in available data.`;
 export const PROGRAM_OFFICER_TITLES = /program officer|program director|director of programs|grants? (manager|director|officer)|senior program|executive director|foundation (director|manager)/i;
 
 const round = (n: number) => Math.round(n);
 
-function relationshipSection(rels: RelationshipSignal[]): ScoreComponent[] {
+function relationshipSection(rels: RelationshipSignal[], v: LeadVoice): ScoreComponent[] {
   const scored = rels
     // Verification carries the uncertainty; a stored edge confidence below 0.5 is a second, smaller discount.
     .map(r => ({ r, pts: (RELATIONSHIP_POINTS[r.type] ?? 0) * VERIFICATION_FACTOR[r.verification] * (r.confidence < 0.5 ? 0.8 : 1) }))
@@ -96,7 +135,7 @@ function relationshipSection(rels: RelationshipSignal[]): ScoreComponent[] {
   if (!scored.length) return [];
   const best = scored[0];
   const out: ScoreComponent[] = [{
-    key: best.r.type, label: `${humanize(best.r.type)} (${best.r.verification})`, points: round(best.pts),
+    key: best.r.type, label: `${humanize(best.r.type, v.short)} (${best.r.verification})`, points: round(best.pts),
     evidence: [best.r.edge_id, best.r.source_id].filter(Boolean) as string[],
   }];
   // Additional, DIFFERENT kinds of tie add a little; ten more shared_board edges do not.
@@ -105,28 +144,29 @@ function relationshipSection(rels: RelationshipSignal[]): ScoreComponent[] {
   for (const x of scored.slice(1)) {
     if (seen.has(x.r.type) || extra >= 12) continue;
     seen.add(x.r.type); extra += 4;
-    out.push({ key: `also_${x.r.type}`, label: `Also ${humanize(x.r.type).toLowerCase()} (${x.r.verification})`, points: 4, evidence: [x.r.edge_id].filter(Boolean) as string[] });
+    out.push({ key: `also_${x.r.type}`, label: `Also ${humanize(x.r.type, v.short).toLowerCase()} (${x.r.verification})`, points: 4, evidence: [x.r.edge_id].filter(Boolean) as string[] });
   }
   return out;
 }
 
-function fundingSection(f: FundingSignal): ScoreComponent[] {
+function fundingSection(f: FundingSignal, v: LeadVoice): ScoreComponent[] {
   const out: ScoreComponent[] = [];
   const ev = f.evidenceIds.slice(0, 12);
   if (f.peerRecipients > 0) {
     const sim = Math.min(1, Math.max(0.5, f.avgSimilarity || 0.7));
-    out.push({ key: 'funds_similar', label: `Funds ${f.peerRecipients} organization${f.peerRecipients === 1 ? '' : 's'} similar to CYC`, points: Math.min(20, round((6 + 4 * Math.min(f.peerRecipients, 4)) * sim)), evidence: ev });
+    out.push({ key: 'funds_similar', label: `Funds ${f.peerRecipients} organization${f.peerRecipients === 1 ? '' : 's'} similar to ${v.short}`, points: Math.min(20, round((6 + 4 * Math.min(f.peerRecipients, 4)) * sim)), evidence: ev });
   }
-  if (f.peerGrants > 0 && f.chicagoShare > 0) out.push({ key: 'geographic_fit', label: `Chicago / Illinois giving (${round(f.chicagoShare * 100)}% of peer grants)`, points: f.chicagoShare >= 0.5 ? 15 : 8, evidence: ev });
-  if (f.programHits > 0) out.push({ key: 'program_fit', label: `${f.programHits} grant${f.programHits === 1 ? '' : 's'} with a purpose overlapping CYC programs`, points: f.programHits >= 2 ? 15 : 8, evidence: ev });
-  if (f.populationHits > 0) out.push({ key: 'population_fit', label: `${f.populationHits} grant${f.populationHits === 1 ? '' : 's'} naming youth / children / families`, points: 10, evidence: ev });
+  if (f.peerGrants > 0 && f.chicagoShare > 0) out.push({ key: 'geographic_fit', label: `${v.localLabel} giving (${round(f.chicagoShare * 100)}% of peer grants)`, points: f.chicagoShare >= 0.5 ? 15 : 8, evidence: ev });
+  if (f.programHits > 0) out.push({ key: 'program_fit', label: `${f.programHits} grant${f.programHits === 1 ? '' : 's'} with a purpose overlapping ${v.short} programs`, points: f.programHits >= 2 ? 15 : 8, evidence: ev });
+  if (f.populationHits > 0) out.push({ key: 'population_fit', label: `${f.populationHits} grant${f.populationHits === 1 ? '' : 's'} naming ${v.populationLabel}`, points: 10, evidence: ev });
   // Recency of funding is scored in recencySection against asOfYear.
   if (f.medianAmount !== null && f.peerGrants > 0) {
     const m = f.medianAmount;
-    const pts = m >= 10_000 && m <= 500_000 ? 10 : (m >= 5_000 && m < 10_000) || (m > 500_000 && m <= 1_000_000) ? 5 : 0;
-    if (pts) out.push({ key: 'grant_size', label: `Typical peer grant $${fmt(m)} fits CYC's ask range`, points: pts, evidence: ev });
+    const a = v.ask;
+    const pts = m >= a.min && m <= a.max ? 10 : (m >= a.softMin && m < a.min) || (m > a.max && m <= a.softMax) ? 5 : 0;
+    if (pts) out.push({ key: 'grant_size', label: `Typical peer grant $${fmt(m)} fits ${v.possessive} ask range`, points: pts, evidence: ev });
   }
-  if (f.fundedCyc) out.push({ key: 'funded_cyc', label: 'Funding to CYC on record', points: 10, evidence: ev });
+  if (f.fundedCyc) out.push({ key: 'funded_cyc', label: `Funding to ${v.short} on record`, points: 10, evidence: ev });
   return out;
 }
 
@@ -144,10 +184,10 @@ function recencySection(f: FundingSignal, rels: RelationshipSignal[], asOf: numb
   return out;
 }
 
-function accessSection(a: AccessSignal): ScoreComponent[] {
+function accessSection(a: AccessSignal, v: LeadVoice): ScoreComponent[] {
   const out: ScoreComponent[] = [];
   if (a.programOfficer) out.push({ key: 'program_officer', label: 'Identifiable program officer / grants staff', points: 10 });
-  if (a.localPresence) out.push({ key: 'local_presence', label: 'Chicago / Illinois presence', points: 8 });
+  if (a.localPresence) out.push({ key: 'local_presence', label: `${v.localLabel} presence`, points: 8 });
   if (a.publicContact) out.push({ key: 'public_contact', label: 'Public philanthropy contact or application path', points: 7 });
   if (a.corporateLeadership) out.push({ key: 'corporate_leadership', label: 'Relevant corporate / community leadership identified', points: 5 });
   // Scanned giving staff are a door into the company even without a CYC path: a first contact opens it, each further one adds a little.
@@ -182,11 +222,11 @@ export function evidenceConfidence(s: LeadSignals): { confidence: Confidence; re
   return { confidence, reasons };
 }
 
-/** Score one lead from its gathered signals. Pure; safe to unit-test. */
-export function scoreLead(s: LeadSignals): ScoreResult {
-  const relationship = relationshipSection(s.relationships);
-  const funding_fit = fundingSection(s.funding);
-  const accessibility = accessSection(s.access);
+/** Score one lead from its gathered signals. Pure; safe to unit-test. `v` is the tenant's wording (CYC's by default). */
+export function scoreLead(s: LeadSignals, v: LeadVoice = CYC_LEAD_VOICE): ScoreResult {
+  const relationship = relationshipSection(s.relationships, v);
+  const funding_fit = fundingSection(s.funding, v);
+  const accessibility = accessSection(s.access, v);
   const recency = recencySection(s.funding, s.relationships, s.asOfYear);
   const sum = (c: ScoreComponent[]) => c.reduce((n, x) => n + x.points, 0);
   const relPts = Math.min(RELATIONSHIP_CAP, sum(relationship));
@@ -216,19 +256,19 @@ export interface UntappedFacts {
   path: string | null;          // "an introduction through Phil Doherty (former Tribune colleague of trustee …)"
 }
 
-export const NO_CYC_FUNDING = 'No CYC funding relationship identified in available data.';
+export const NO_CYC_FUNDING = noFundingText('CYC');
 
-export function describeUntapped(u: UntappedFacts): string {
+export function describeUntapped(u: UntappedFacts, v: LeadVoice = CYC_LEAD_VOICE): string {
   const names = u.peerNames.slice(0, 3).join(', ') + (u.peerNames.length > 3 ? ` and ${u.peerNames.length - 3} more` : '');
   const span = u.firstYear === u.latestYear ? `in ${u.latestYear}` : `across ${u.firstYear}–${u.latestYear}`;
   const recent = `most recent ${u.latestYear}${u.latestAmount ? `, $${fmt(u.latestAmount)}` : ''}`;
-  const fit = [u.chicagoShare >= 0.5 ? 'largely Chicago-area giving' : null, u.programHits > 0 ? `${u.programHits} grant${u.programHits === 1 ? '' : 's'} with youth / education purposes` : null].filter(Boolean).join('; ');
+  const fit = [u.chicagoShare >= 0.5 ? `largely ${v.areaLabel} giving` : null, u.programHits > 0 ? `${u.programHits} grant${u.programHits === 1 ? '' : 's'} with ${v.programLabel} purposes` : null].filter(Boolean).join('; ');
   const path = u.path ? ` Potential path: ${u.path}; no personal relationship is asserted.` : ' No warm path identified yet — a research lead.';
-  return `${u.funder} funded ${u.peerNames.length} organization${u.peerNames.length === 1 ? '' : 's'} comparable to CYC (${names}) ${span}: ${u.grants} grant${u.grants === 1 ? '' : 's'} in IRS filings, ${recent}.${fit ? ` ${fit[0].toUpperCase()}${fit.slice(1)}.` : ''} ${NO_CYC_FUNDING}${path}`;
+  return `${u.funder} funded ${u.peerNames.length} organization${u.peerNames.length === 1 ? '' : 's'} comparable to ${v.short} (${names}) ${span}: ${u.grants} grant${u.grants === 1 ? '' : 's'} in IRS filings, ${recent}.${fit ? ` ${fit[0].toUpperCase()}${fit.slice(1)}.` : ''} ${noFundingText(v.short)}${path}`;
 }
 
-function humanize(type: string): string {
-  return type.replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase()).replace('cyc', 'CYC');
+function humanize(type: string, short = 'CYC'): string {
+  return type.replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase()).replace('cyc', short);
 }
 function fmt(n: number): string {
   return n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1_000 ? `${Math.round(n / 1_000)}k` : String(Math.round(n));

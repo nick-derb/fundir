@@ -7,6 +7,7 @@
 import { unstable_cache } from 'next/cache';
 import { createServerClient } from '@/lib/supabase';
 import { OWN_KINDS } from '@/lib/network/edges';
+import { getTenantProfile } from '@/lib/tenant/resolve';
 import { OPEN_STATES, IN_MOTION, daysUntil, STATUS_LABEL_PLAIN } from '@/lib/network/pipeline';
 
 type Db = ReturnType<typeof createServerClient>;
@@ -54,6 +55,7 @@ async function countLedgerTotals(): Promise<{ sources: number; cited: number }> 
 const ledgerTotals = unstable_cache(countLedgerTotals, ['reports-ledger-totals-v1'], { revalidate: 600 });
 
 export async function buildReportsIntel(db: Db, orgId: string): Promise<ReportsIntel> {
+  const tenantP = getTenantProfile(db, orgId);
   const [{ data: leads }, { data: own }, relCounts, { data: runs }, peers, totals, { data: actions }, { data: mr }] = await Promise.all([
     db.from('network_leads').select('id, insight_type, pipeline_status, opportunity_score, evidence_confidence, explanation, via_person_id, target_org_id, owner, next_action_date, updated_at, target:network_organizations!network_leads_target_org_id_fkey(id, name)').eq('org_id', orgId),
     db.from('network_people').select('id, name, kind, board_role, linkedin_url, enriched_at').eq('org_id', orgId),
@@ -73,11 +75,12 @@ export async function buildReportsIntel(db: Db, orgId: string): Promise<ReportsI
   const ownName = new Map(ownPeople.map(p => [p.id as string, { name: p.name as string, role: (p.board_role as string | null) ?? null }]));
 
   // ── Reach: funders reachable through a CYC person, and who opens the doors ──
+  const S = (await tenantP).short;
   const doors = new Map<string, { funders: Set<string>; best: number; targets: Set<string> }>();
   for (const l of openL) if (l.via_person_id && l.target) { const d = doors.get(l.via_person_id) ?? { funders: new Set(), best: 0, targets: new Set() }; d.funders.add(l.target.id); d.best = Math.max(d.best, Math.round(Number(l.opportunity_score ?? 0))); d.targets.add(l.target.name); doors.set(l.via_person_id, d); }
   const reach = {
     funders_reachable: new Set(openL.filter(l => l.via_person_id && l.target).map(l => l.target!.id)).size,
-    doors: [...doors].map(([pid, d]) => ({ person_id: pid, name: ownName.get(pid)?.name ?? 'CYC person', role: ownName.get(pid)?.role ?? null, funders: d.funders.size, best: d.best, targets: [...d.targets].slice(0, 4) })).sort((a, b) => b.funders - a.funders || b.best - a.best).slice(0, 8),
+    doors: [...doors].map(([pid, d]) => ({ person_id: pid, name: ownName.get(pid)?.name ?? `${S} person`, role: ownName.get(pid)?.role ?? null, funders: d.funders.size, best: d.best, targets: [...d.targets].slice(0, 4) })).sort((a, b) => b.funders - a.funders || b.best - a.best).slice(0, 8),
     high_confidence: openL.filter(l => l.evidence_confidence === 'High').length,
     leads_open: openL.length,
   };

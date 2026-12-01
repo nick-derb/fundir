@@ -15,6 +15,7 @@
 // tables; funder_id / recipient_id back-references are what let the graph and
 // the match engine agree on which org is which.
 
+import { getTenantProfile } from '@/lib/tenant/resolve';
 import { createServerClient } from '@/lib/supabase';
 import {
   normalizeOrgName, normalizeEin, orgTypeOf, canonicalEmployer,
@@ -119,14 +120,14 @@ export async function ensureOrganization(db: Db, input: EnsureOrgInput): Promise
 
 // ── Bulk path for EIN-bearing tables (thousands of rows) ───────────────────
 
-interface BulkOrg {
+export interface BulkOrg {
   name: string; ein: string; type: OrgType;
   city?: string | null; state?: string | null; ntee?: string | null;
   funderId?: string | null; recipientId?: string | null;
 }
 
 /** Insert every org whose EIN isn't known yet; returns how many were new. */
-async function insertMissingByEin(db: Db, rows: BulkOrg[], sourceId: string, confidence: number): Promise<number> {
+export async function insertMissingByEin(db: Db, rows: BulkOrg[], sourceId: string, confidence: number): Promise<number> {
   const byEin = new Map<string, BulkOrg>();
   for (const r of rows) if (r.ein && !byEin.has(r.ein)) byEin.set(r.ein, r);
   const eins = [...byEin.keys()];
@@ -361,13 +362,14 @@ export async function linkGrantsMade(db: Db): Promise<number> {
 // ── Employers named by people → canonical org ids ──────────────────────────
 
 export async function resolveEmployers(db: Db, orgId: string): Promise<{ people: number; employments: number; created: number }> {
-  const { data: cyc } = await db.from('network_organizations').select('id').eq('ein', '362344429').maybeSingle();
+  const tenant = await getTenantProfile(db, orgId);
+  const cyc = { id: tenant.ownNodeId };
   let people = 0, employments = 0, created = 0;
 
   const resolve = async (raw: string | null, sourceId: string | null): Promise<string | null> => {
     const emp = canonicalEmployer(raw);
     if (!emp) return null;
-    if (/chicago youth centers/i.test(emp.display)) return cyc?.id ?? null;
+    if (tenant.ownNamePattern.test(emp.display)) return cyc?.id ?? null;
     const r = await ensureOrganization(db, { name: emp.display, type: orgTypeOf(emp.display), sourceId, confidence: 0.7 });
     if (r.created) created++;
     return r.id;

@@ -14,9 +14,9 @@ import { contactTier } from '@/lib/network/targets';
 import { orgShortName } from '@/lib/org-label';
 import { listKnownFunders, knownIndex, type KnownTag } from '@/lib/known-funders';
 import { loadReport, fiscalYearOf, looseFunderKey } from '@/lib/grant-report';
+import { getTenantProfile } from '@/lib/tenant/resolve';
 
 type Db = ReturnType<typeof createServerClient>;
-const CYC_EIN = '362344429';
 
 export const PIPELINE_STATES = ['NEW', 'RESEARCHING', 'INTRODUCTION_NEEDED', 'INTRO_REQUESTED', 'CONTACTED', 'MEETING', 'PROPOSAL', 'AWAITING_DECISION', 'WON', 'LOST', 'DEFERRED', 'NOT_A_FIT'] as const;
 export type PipelineState = typeof PIPELINE_STATES[number];
@@ -263,7 +263,7 @@ export interface OrgRow {
   peer_events: number; funded_cyc: boolean; leads: number; top_score: number | null; top_lead_id: string | null; trustees: number; own_people: number; insight_types: string[];
 }
 export async function listOrganizations(db: Db, orgId: string): Promise<OrgRow[]> {
-  const { data: cyc } = await db.from('network_organizations').select('id').eq('ein', CYC_EIN).maybeSingle();
+  const cyc = { id: (await getTenantProfile(db, orgId)).ownNodeId };
   const cycId = (cyc?.id as string | undefined) ?? null;
   const [{ data: leads }, { data: overlap }, { data: rel }, { data: fc }] = await Promise.all([
     db.from('network_leads').select('id, target_org_id, opportunity_score, insight_type').eq('org_id', orgId).not('target_org_id', 'is', null),

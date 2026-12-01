@@ -234,7 +234,8 @@ async function pollSearch(statusPath: string, budget: CallBudget, maxPolls = 10)
  * result whose normalized name matches the query; returns null rather than
  * guessing when nothing matches. ~3 calls. Callers memoize the answer.
  */
-export async function resolveCompany(name: string, budget: CallBudget): Promise<CompanyMatch | null> {
+/** `home` breaks ties between same-named companies toward the tenant's home area (Chicago/Illinois for CYC). */
+export async function resolveCompany(name: string, budget: CallBudget, home: RegExp = /chicago|illinois|\bil\b/i): Promise<CompanyMatch | null> {
   const norm = (s: string) => s.toLowerCase().replace(/[.,'’"()]/g, '').replace(/\b(inc|llc|llp|lp|ltd|corp|corporation|company|co)\b/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
   const want = norm(name);
   const started = await api('/search-companies', budget, {
@@ -252,10 +253,10 @@ export async function resolveCompany(name: string, budget: CallBudget): Promise<
     const exact = n === want, starts = n.startsWith(want) || want.startsWith(n), contains = n.includes(want) || want.includes(n);
     return { r, cname, score: exact ? 3 : starts ? 2 : contains ? 1 : 0 };
   }).filter(x => x.score > 0).sort((a, b) => {
-    // Same name quality → prefer the Illinois/Chicago-headquartered entity
-    // (a Chicago board's employers are local; "Rivers Casino" is not Pittsburgh's),
-    // then the larger company.
-    const il = (r: Record<string, unknown>) => /chicago|illinois|\bil\b/i.test(`${r.hq_city ?? ''} ${r.hq_region ?? ''} ${r.hq_full_address ?? ''}`) ? 1 : 0;
+    // Same name quality → prefer the entity headquartered in the tenant's home
+    // area (a Chicago board's employers are local; "Rivers Casino" is not
+    // Pittsburgh's), then the larger company.
+    const il = (r: Record<string, unknown>) => home.test(`${r.hq_city ?? ''} ${r.hq_region ?? ''} ${r.hq_full_address ?? ''}`) ? 1 : 0;
     return b.score - a.score || il(b.r) - il(a.r) || (Number(b.r.employee_count) || 0) - (Number(a.r.employee_count) || 0);
   });
   const best = scored[0];

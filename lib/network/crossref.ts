@@ -13,6 +13,7 @@
 //   • A shared employer without dated tenure is a shared employer, not a
 //     colleague. The wording says so.
 
+import { getTenantProfile } from '@/lib/tenant/resolve';
 import { createServerClient } from '@/lib/supabase';
 import { ensureOrganization } from '@/lib/network/bridge';
 import { canonicalEmployer, knownEmployerDisplay, normalizeOrgName, normalizeEin } from '@/lib/network/normalize';
@@ -94,7 +95,7 @@ export interface FoundationRank {
 
 /** Rank the foundations the cross-reference should spend effort on. */
 export async function rankFoundations(db: Db, orgId: string, limit = 40): Promise<FoundationRank[]> {
-  const { data: cycNode } = await db.from('network_organizations').select('id').eq('ein', '362344429').maybeSingle();
+  const cycNode = { id: (await getTenantProfile(db, orgId)).ownNodeId };
   const [{ data: queue }, { data: cult }, { data: fundEdges }, { data: cycEdges }] = await Promise.all([
     db.from('cyc_research_queue').select('ein, priority').eq('org_id', orgId),
     db.from('cyc_cultivation').select('bmf_ein').eq('org_id', orgId),
@@ -149,7 +150,7 @@ export interface WarmPath {
   wording: string;
 }
 
-const REL_PHRASE: Record<string, (org: string, ev: Record<string, unknown>) => string> = {
+const REL_PHRASE: Record<string, (org: string, ev: Record<string, unknown>, short: string) => string> = {
   former_colleague: (org, ev) => {
     const t = (ev.tenures as Array<{ start?: number | null; end?: unknown }> | undefined) ?? [];
     const yrs = t.map(x => [x.start, x.end === 'present' ? 'present' : x.end].filter(v => v != null).join('–')).filter(Boolean).join(' / ');
@@ -159,7 +160,7 @@ const REL_PHRASE: Record<string, (org: string, ev: Record<string, unknown>) => s
   shared_employer: org => `both worked at ${org} — tenure dates are not available, so the overlap is unverified`,
   shared_board: org => `both sit on the ${org} board`,
   shared_university: org => `both attended ${org}`,
-  existing_cyc_relationship: (_org, ev) => `are connected in CYC's own records${ev.connection_type ? ` (${ev.connection_type})` : ''}`,
+  existing_cyc_relationship: (_org, ev, short) => `are connected in ${short}'s own records${ev.connection_type ? ` (${ev.connection_type})` : ''}`,
 };
 
 const SOURCE_LABEL: Record<string, string> = {
@@ -167,13 +168,14 @@ const SOURCE_LABEL: Record<string, string> = {
   cyc_workbook: "CYC's cultivation sheet", seed: 'seed data', manual: 'manual entry',
 };
 
-/** Hedged, evidence-bound sentence for one path. Never asserts a personal relationship. */
-export function describePath(p: Omit<WarmPath, 'wording' | 'strength' | 'confidence'>, sourceType: string | null): string {
-  const rel = REL_PHRASE[p.edge.relationship_type]?.(p.sharedOrg, p.edge.evidence) ?? `share ${p.sharedOrg}`;
-  const src = sourceType ? SOURCE_LABEL[sourceType] ?? sourceType : 'available records';
+/** Hedged, evidence-bound sentence for one path. Never asserts a personal relationship. `short` is who "we" are (CYC by default). */
+export function describePath(p: Omit<WarmPath, 'wording' | 'strength' | 'confidence'>, sourceType: string | null, short = 'CYC'): string {
+  const rel = REL_PHRASE[p.edge.relationship_type]?.(p.sharedOrg, p.edge.evidence, short) ?? `share ${p.sharedOrg}`;
+  const label = sourceType ? SOURCE_LABEL[sourceType] ?? sourceType : 'available records';
+  const src = short === 'CYC' ? label : label.replace(/\bCYC\b/g, short);
   const seat = p.trustee.title ? `${p.trustee.title} at` : 'on the board of';
   const inferred = p.edge.verification === 'inferred' ? ' This link is inferred, not documented.' : '';
-  return `${p.cycPerson.name}${p.cycPerson.board_role ? ` (CYC ${p.cycPerson.board_role})` : ''} and ${p.trustee.name} ${rel}, per ${src}. ${p.trustee.name} is ${seat} ${p.foundation.name}. Potential warm introduction through ${p.cycPerson.name}; no personal relationship is asserted.${inferred}`;
+  return `${p.cycPerson.name}${p.cycPerson.board_role ? ` (${short} ${p.cycPerson.board_role})` : ''} and ${p.trustee.name} ${rel}, per ${src}. ${p.trustee.name} is ${seat} ${p.foundation.name}. Potential warm introduction through ${p.cycPerson.name}; no personal relationship is asserted.${inferred}`;
 }
 
 export function pathStrength(edge: PathEdge, f: { peerEvents: number; onQueue: boolean; onCultivation: boolean; fundedCyc: boolean }): number {
@@ -192,6 +194,7 @@ export interface CrossrefReport { foundations: number; pathsFound: number; leads
 
 /** Compute, persist (idempotently) and return the warm paths for the ranked foundations. */
 export async function computeWarmPaths(db: Db, orgId: string, foundations: FoundationRank[]): Promise<CrossrefReport> {
+  const S = (await getTenantProfile(db, orgId)).short;
   const fById = new Map(foundations.map(f => [f.id, f]));
   // Trustees seated at the ranked foundations.
   const seatRows: Array<{ person_id: string; organization_id: string; title: string | null; network_people: unknown }> = [];
@@ -245,7 +248,7 @@ export async function computeWarmPaths(db: Db, orgId: string, foundations: Found
       const f = fById.get(s.organization_id as string); if (!f) continue;
       const sharedOrg = String((e.evidence.summary as string | undefined)?.match(/ at (.+?)(?:\s*\(|$)| on the (.+?) board| attended (.+?)(?:\s+in|$)/)?.slice(1).find(Boolean) ?? e.evidence.school ?? e.evidence.via_org ?? 'a shared organization');
       const partial = { cycPerson: { id: ownP.id as string, name: ownP.name as string, kind: ownP.kind as string, board_role: ownP.board_role as string | null }, trustee: { id: s.p.id, name: s.p.name, title: s.title as string | null ?? s.p.current_title }, foundation: { id: f.id, name: f.name }, sharedOrg, edge: e };
-      paths.push({ ...partial, strength: pathStrength(e, f), confidence: pathConfidence(e), wording: describePath(partial, e.source_type) });
+      paths.push({ ...partial, strength: pathStrength(e, f), confidence: pathConfidence(e), wording: describePath(partial, e.source_type, S) });
     }
   }
   // One path per (foundation, trustee, CYC person) — a trustee seated twice
@@ -281,7 +284,7 @@ export async function computeWarmPaths(db: Db, orgId: string, foundations: Found
       title: `${p.foundation.name}: potential introduction through ${p.cycPerson.name}`,
       summary: p.wording,
       path: [
-        { kind: 'org', id: null, label: 'CYC' }, { kind: 'person', id: p.cycPerson.id, label: p.cycPerson.name },
+        { kind: 'org', id: null, label: S }, { kind: 'person', id: p.cycPerson.id, label: p.cycPerson.name },
         { kind: 'org', id: null, label: p.sharedOrg }, { kind: 'person', id: p.trustee.id, label: p.trustee.name },
         { kind: 'org', id: p.foundation.id, label: p.foundation.name },
       ],

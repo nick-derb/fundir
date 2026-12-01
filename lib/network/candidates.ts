@@ -15,6 +15,7 @@
 // appear in the profile. One enrich call (~2 credits) does both the check and
 // the career-history read, so a verified candidate is also an enriched person.
 
+import { getTenantProfile } from '@/lib/tenant/resolve';
 import type { createServerClient } from '@/lib/supabase';
 import { enrichProfile, searchEmployees, experienceYears, canonicalLinkedInUrl, CallBudget, type LinkedInProfile, type CompanyMatch } from '@/lib/network/linkedin';
 import { ensureSource } from '@/lib/network/bridge';
@@ -74,21 +75,22 @@ export type Verdict = { ok: true; verification: 'verified' | 'probable'; why: st
 const LOCAL = /chicago|illinois|\bil\b|evanston|oak park|naperville|wheaton|elgin/i;
 
 /** Does the live profile corroborate this person? */
-export function corroborate(person: { name: string; knownOrgs: string[]; hasEmployer: boolean; kind?: string }, prof: LinkedInProfile): Verdict {
+/** `home` is the tenant's home area for a same-name, same-place match (the Chicago area for CYC). */
+export function corroborate(person: { name: string; knownOrgs: string[]; hasEmployer: boolean; kind?: string }, prof: LinkedInProfile, home: { terms: RegExp; label: string } = { terms: LOCAL, label: 'the Chicago area' }): Verdict {
   if (!namesAgree(person.name, prof.name)) return { ok: false, why: `name mismatch: profile says "${prof.name ?? '?'}"` };
   const profOrgs = [prof.currentOrg, ...prof.experiences.map(e => e.org), prof.headline, prof.summary?.slice(0, 400)];
   for (const known of person.knownOrgs) {
     for (const p of profOrgs) if (orgsAgree(known, p)) return { ok: true, verification: 'verified', why: `name + "${known}" both on the profile` };
   }
-  const local = LOCAL.test(prof.location ?? '');
+  const local = home.terms.test(prof.location ?? '');
   if (!person.hasEmployer && local) {
-    return { ok: true, verification: 'probable', why: 'name agrees and the profile is in the Chicago area; no employer on file to corroborate' };
+    return { ok: true, verification: 'probable', why: `name agrees and the profile is in ${home.label}; no employer on file to corroborate` };
   }
   // Foundation trustees rarely list an unpaid board seat as experience, and all
   // we know about them is the seat: a same-name, Chicago-area profile is kept as
   // probable so the evidence grading downstream stays honest about it.
   if ((person.kind === 'trustee' || person.kind === 'executive') && local) {
-    return { ok: true, verification: 'probable', why: 'name agrees and the profile is in the Chicago area; the foundation seat is not listed on the profile' };
+    return { ok: true, verification: 'probable', why: `name agrees and the profile is in ${home.label}; the foundation seat is not listed on the profile` };
   }
   return { ok: false, why: `name agrees but none of [${person.knownOrgs.slice(0, 4).join('; ')}] appears on the profile` };
 }
@@ -168,6 +170,8 @@ export async function verifyCandidates(db: Db, orgId: string, budget: CallBudget
   const people = (peopleRows ?? []) as (PersonRow & { linkedin_url: string | null })[];
   const known = await knownOrgsFor(db, people);
   const sourceId = await linkedinSource(db);
+  const T = await getTenantProfile(db, orgId);
+  const home = T.preset === 'cyc' ? undefined : { terms: T.geo.locationLooseTerms, label: T.geo.locationLabel };
 
   for (const p of people) {
     const c = byPerson.get(p.id)!;
@@ -179,7 +183,7 @@ export async function verifyCandidates(db: Db, orgId: string, budget: CallBudget
     if (!url) { await db.from('network_url_candidates').update({ status: 'rejected', note: 'not a profile URL', checked_at: new Date().toISOString() }).eq('id', c.id); report.rejected++; continue; }
     try {
       const prof = await enrichProfile(url, budget);
-      const verdict = corroborate({ name: p.name, knownOrgs: known.get(p.id) ?? [], hasEmployer: !!(p.current_org || (known.get(p.id) ?? []).length), kind: p.kind }, prof);
+      const verdict = corroborate({ name: p.name, knownOrgs: known.get(p.id) ?? [], hasEmployer: !!(p.current_org || (known.get(p.id) ?? []).length), kind: p.kind }, prof, home);
       if (verdict.ok) {
         await applyProfile(db, p.id, prof, sourceId, {
           linkedin_url: url, verification: verdict.verification,
@@ -210,6 +214,7 @@ export interface DiscoverReport { found: string[]; none: number; ambiguous: numb
 
 /** People eligible for a provider search: no URL, no pending candidate, no prior attempt, a searchable employer. */
 export async function discoverable(db: Db, orgId: string): Promise<{ person: PersonRow; employer: string; retired: boolean }[]> {
+  const ownName = (await getTenantProfile(db, orgId)).ownNamePattern;
   const [{ data: people }, { data: cands }] = await Promise.all([
     db.from('network_people').select('id, kind, name, current_org, organization_id, note').eq('org_id', orgId).in('kind', [...DISCOVERABLE_KINDS]).is('linkedin_url', null),
     db.from('network_url_candidates').select('person_id, status, source').eq('org_id', orgId),
@@ -223,7 +228,7 @@ export async function discoverable(db: Db, orgId: string): Promise<{ person: Per
   for (const p of (people ?? []) as PersonRow[]) {
     if (blocked.has(p.id)) continue;
     const employer = canonicalEmployer(p.current_org)?.display;
-    if (!employer || /chicago youth centers/i.test(employer)) continue;
+    if (!employer || ownName.test(employer)) continue;
     const retired = /retired/i.test(p.note ?? '') || /\(retired\)/i.test(p.current_org ?? '');
     out.push({ person: p, employer, retired });
   }

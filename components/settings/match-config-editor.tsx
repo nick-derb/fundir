@@ -57,7 +57,7 @@ export function MatchConfigEditor({ initial, exclusionsActive, discoverySearches
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body?.error || 'Save failed');
-      setSaved(draft);
+      setSaved({ ...draft, learned: false });   // saved by a person: no longer the learned blend
       setEditing(false);
       setNotice(`Saved · ${body.rescored ?? 0} grants re-scored`);
       router.refresh(); // re-render server components with the new config
@@ -91,7 +91,9 @@ export function MatchConfigEditor({ initial, exclusionsActive, discoverySearches
             </span>
           ) : (
             <span className="text-[11.5px] text-tertiary">
-              Weights drive every match score · the floor hides grants below it
+              {saved.learned
+                ? 'Learned from your grant history · saving your own weights takes them over'
+                : 'Weights drive every match score · the floor hides grants below it'}
             </span>
           )}
         </div>

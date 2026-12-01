@@ -6,17 +6,19 @@ import { extractGrantFields } from '@/lib/extraction';
 import { generateEmbedding, buildGrantText } from '@/lib/embeddings';
 import {
   computeMatchScore, generateRecommendation, getEligibilityFlags,
-  hardExclusionReason, MIN_STORE_SCORE, OrgMatchProfile, ProgramEmbeddingRef,
+  hardExclusionReason, MIN_STORE_SCORE, OrgMatchProfile, ProgramEmbeddingRef, type TrackRecordFn,
 } from '@/lib/matching';
 import { screen990Against, neutralFinancialResult, FinancialEligibilityResult } from '@/lib/990-screener';
 import { ComputedFinancials, OrgProfile } from '@/lib/propublica';
-import { CYC_PROFILE } from '@/lib/cyc-profile';
-import { YMCA_MATCH_PROFILE } from '@/lib/ymca-live-data';
+import { resolveOrgMatchProfile } from '@/lib/discovery/org-match-profile';
+import { getTenantProfile } from '@/lib/tenant/resolve';
+import { getSuccessProfile } from '@/lib/success-profile/load';
+import { trackRecordFit, type FunderType, type SuccessProfile } from '@/lib/success-profile/analyze';
 import { getAuthContext } from '@/lib/auth-context';
 import { fetchOrgOutcomeCounts, buildHistoricalWinRates } from '@/lib/win-rate-bayes';
 import { fetchFunderWinRateSummary, buildFoundationHistoricalRates } from '@/lib/funder-win-rates';
 import { getOrgFinancialProfile } from '@/lib/org-financials';
-import { getMatchConfig, recomputeComposites } from '@/lib/match-config';
+import { getMatchConfig, recomputeComposites, applyLearnedWeights } from '@/lib/match-config';
 import { getOrgConfig } from '@/lib/config/loader';
 import { loadOrgCraSnapshot } from '@/lib/cra/repo';
 import {
@@ -38,35 +40,36 @@ type FinancialCache = {
 const programEmbeddingsCache = new Map<string, ProgramEmbeddingRef[]>();
 const financialProfileCache  = new Map<string, FinancialCache>();
 
-// Transitional fixture registry. Phase 2 retires this map by promoting
-// each fixture's contents into organizations.profile_data + the segment
-// row; this is the only place in business logic that looks up a profile
-// by org_code literal.
-const FIXTURE_PROFILES: Record<string, OrgMatchProfile> = {
-  CYC2026: CYC_PROFILE as unknown as OrgMatchProfile,
-  YOM2026: YMCA_MATCH_PROFILE,
-};
+// Match profiles live in lib/discovery/org-match-profile.ts: CYC and the YMCA
+// keep their hand-built fixtures; every other organization is matched on its
+// own record (profile, programs from its grant history, cause, ask range).
 
-function genericProfile(state: string, stateLabel: string): OrgMatchProfile {
-  return {
-    name:              'Nonprofit Organization',
-    mission:           'Community-serving nonprofit organization providing social services and programs.',
-    // City unknown for a generic fallback; the matcher only uses state.
-    city:              stateLabel,
-    state,
-    annualBudget:      1_000_000,
-    sites:             1,
-    gataRegistered:    false,
-    orgGrantMin:       10_000,
-    orgGrantMax:       500_000,
-    targetPopulations: ['community', 'low-income', 'underserved'],
-    programs:          [{ name: 'Community Services', areas: ['community', 'social services', 'nonprofit'] }],
-    historicalWinRates: {},
-  };
+/**
+ * Grants another organization discovered first are shared (grant_opportunities
+ * is one corpus) but new to this one. Organizations scored in learned mode get
+ * any such grant scored for them; a classic-mode organization (CYC) only for
+ * grants that entered the corpus after it became shared, so grants CYC already
+ * evaluated (and pruned from its feed) never come back.
+ */
+const SHARED_CORPUS_SINCE = '2026-12-02T00:00:00Z';
+
+/** The kind of funder behind a corpus grant, for the track-record fit. */
+const grantFunderType = (funderId: string | null | undefined): FunderType => (funderId ? 'private_foundation' : 'government');
+
+/** A track-record function for one grant, from the organization's success profile. */
+function trackRecordFor(success: SuccessProfile | null, fields: ExtractedFields, funderId: string | null | undefined): TrackRecordFn | undefined {
+  if (!success) return undefined;
+  const ask = Number(fields.award_ceiling ?? fields.award_floor) || null;
+  const funderType = grantFunderType(funderId);
+  return (program?: string) => trackRecordFit(success, { funderType, ask, program: program ?? null });
 }
 
-function getOrgProfile(orgCode: string, fallbackState = '', fallbackStateLabel = ''): OrgMatchProfile {
-  return FIXTURE_PROFILES[orgCode] ?? genericProfile(fallbackState, fallbackStateLabel);
+/** "Best program fit: … Track record: …" — the recommendation line stored with a match. */
+function recommendationFor(breakdown: ReturnType<typeof computeMatchScore>, fields: ExtractedFields, profile: OrgMatchProfile): string {
+  const baseRec = generateRecommendation(breakdown, fields, profile);
+  const rec = breakdown.matchedProgram ? `Best program fit: ${breakdown.matchedProgram}. ${baseRec}` : baseRec;
+  const why = breakdown.trackRecordReasons?.slice(0, 2) ?? [];
+  return why.length ? `${rec} Track record: ${why.join('; ')}.` : rec;
 }
 
 /**
@@ -84,11 +87,11 @@ function getOrgProfile(orgCode: string, fallbackState = '', fallbackStateLabel =
  *
  * Cost: ~5 × $0.000026 per cold start = negligible. Cached in-process.
  */
-async function getOrgProgramEmbeddings(orgCode: string): Promise<ProgramEmbeddingRef[]> {
-  const cached = programEmbeddingsCache.get(orgCode);
+async function getOrgProgramEmbeddings(orgCode: string, profile: OrgMatchProfile): Promise<ProgramEmbeddingRef[]> {
+  // Keyed on the profile's content too, so an organization that edits its profile gets fresh embeddings.
+  const cacheKey = `${orgCode}|${crypto.createHash('sha1').update(JSON.stringify([profile.mission, profile.programs, profile.targetPopulations, profile.city, profile.state, profile.annualBudget, profile.sites])).digest('hex')}`;
+  const cached = programEmbeddingsCache.get(cacheKey);
   if (cached) return cached;
-
-  const profile = getOrgProfile(orgCode);
 
   // Stable context block so each program embedding gets the same
   // org-level grounding (location, scale, populations) — only the
@@ -134,7 +137,7 @@ async function getOrgProgramEmbeddings(orgCode: string): Promise<ProgramEmbeddin
   };
 
   const all: ProgramEmbeddingRef[] = [...programs, general];
-  programEmbeddingsCache.set(orgCode, all);
+  programEmbeddingsCache.set(cacheKey, all);
   return all;
 }
 
@@ -159,6 +162,14 @@ async function getFinancialProfile(orgCode: string): Promise<FinancialCache | nu
   return profile;
 }
 
+/** pgvector text ("[0.1,0.2,…]") → number[]; null when missing or malformed. */
+function parseStoredEmbedding(raw: unknown): number[] | null {
+  if (Array.isArray(raw)) return raw.length === 1536 ? (raw as number[]) : null;
+  if (typeof raw !== 'string') return null;
+  const v = raw.trim().replace(/^\[/, '').replace(/\]$/, '').split(',').map(Number);
+  return v.length === 1536 && v.every(Number.isFinite) ? v : null;
+}
+
 function computeContentHash(sourceId: string, title: string): string {
   return crypto.createHash('sha256').update(`${sourceId}:${title}`).digest('hex');
 }
@@ -177,6 +188,13 @@ function profilesFromSegment(segment: Segment | null): Array<{ name: string; par
   // Conservative fallback (segment not yet configured): one generic
   // nonprofit search so the pipeline doesn't no-op silently.
   return [{ name: 'Generic Nonprofit', params: { keyword: 'nonprofit grant', rows: 25 } }];
+}
+
+/** Grants.gov searches from an organization's own programs and populations, for orgs not pinned to a segment. */
+function profilesFromProgramsOf(profile: OrgMatchProfile): Array<{ name: string; params: SearchParams }> {
+  const out = profile.programs.slice(0, 5).map(p => ({ name: p.name, params: { keyword: `${p.areas.slice(0, 3).join(' ')} nonprofit`, rows: 20 } }));
+  if (profile.targetPopulations.length) out.push({ name: 'Populations served', params: { keyword: `${profile.targetPopulations.slice(0, 3).join(' ')} nonprofit grant`, rows: 20 } });
+  return out.length ? out : [{ name: 'Generic Nonprofit', params: { keyword: 'nonprofit grant', rows: 25 } }];
 }
 
 // Build an ExclusionRules object from a segment row for the hard gate.
@@ -229,12 +247,18 @@ export async function runDiscovery(params: SearchParams, orgId?: string, orgCode
   const orgConfig = await getOrgConfig(resolvedOrgCode);
   const segment   = orgConfig?.segment ?? null;
   const region    = orgConfig?.region  ?? null;
-  const baseOrgProfile = getOrgProfile(
-    resolvedOrgCode,
-    region?.geo_scope?.states?.[0] ?? '',
-    region?.name ?? '',
-  );
-  const allProfiles = profilesFromSegment(segment);
+  const baseOrgProfile = await resolveOrgMatchProfile(resolvedOrgCode, orgId, {
+    state: region?.geo_scope?.states?.[0] ?? '',
+    label: region?.name ?? '',
+  });
+  // Learned mode (every organization but CYC, unless CYC opts in): the track-record
+  // factor, ask range and weight blend come from the organization's own wins and misses.
+  const tenant = orgId ? await getTenantProfile(supabase, orgId) : null;
+  const success = tenant?.scoring === 'learned' && orgId ? await getSuccessProfile(orgId).catch(() => null) : null;
+  // An organization without a segment searches on its own programs (CYC keeps its existing behavior).
+  const allProfiles = !segment?.peer_rules?.keyword_profiles?.length && tenant && tenant.preset !== 'cyc'
+    ? profilesFromProgramsOf(baseOrgProfile)
+    : profilesFromSegment(segment);
   const exclusionRules = exclusionRulesFromSegment(segment);
 
   try {
@@ -246,7 +270,7 @@ export async function runDiscovery(params: SearchParams, orgId?: string, orgCode
       : allProfiles.slice(0, 4);
 
     const [programEmbeddings, financialProfile, observedOutcomes, craSnapshot] = await Promise.all([
-      getOrgProgramEmbeddings(resolvedOrgCode),
+      getOrgProgramEmbeddings(resolvedOrgCode, baseOrgProfile),
       getFinancialProfile(resolvedOrgCode),
       orgId ? fetchOrgOutcomeCounts(orgId) : Promise.resolve(null),
       // Phase 4: org's primary tract + LMI status + bank funders whose
@@ -321,10 +345,43 @@ export async function runDiscovery(params: SearchParams, orgId?: string, orgCode
           const contentHash = computeContentHash(hit.id, hit.title);
           const { data: existing } = await supabase
             .from('grant_opportunities')
-            .select('id')
+            .select('id, ingested_at')
             .eq('source_id', hit.id)
             .single();
-          if (existing) continue;
+          if (existing) {
+            // Already in the shared corpus. Score it for this organization if it never was (see SHARED_CORPUS_SINCE).
+            const newToOrg = !!orgId && (tenant?.scoring === 'learned' || String(existing.ingested_at ?? '') >= SHARED_CORPUS_SINCE);
+            const { data: mine } = newToOrg
+              ? await supabase.from('match_results').select('id').eq('org_id', orgId!).eq('grant_id', existing.id).maybeSingle()
+              : { data: { id: 'not-needed' } };
+            // Only now read the stored extraction and embedding (large) — for a grant that will be scored.
+            const { data: stored } = !mine
+              ? await supabase.from('grant_opportunities').select('agency_code, aln_codes, extracted_fields, embedding, funder_id').eq('id', existing.id).single()
+              : { data: null };
+            if (stored) {
+              const emb = parseStoredEmbedding(stored.embedding);
+              if (emb) {
+                const fields = (stored.extracted_fields ?? {}) as ExtractedFields;
+                const fin = financialProfile
+                  ? screen990Against(financialProfile.computed, financialProfile.org, fields, stored.agency_code ?? '', stored.aln_codes ?? [], { history: financialProfile.history, profileData: financialProfile.profileData })
+                  : neutralFinancialResult();
+                const aff = affinitySnapshot ? await computeFunderAffinity((stored.funder_id as string | null) ?? null, affinitySnapshot) : null;
+                const bd = computeMatchScore(emb, programEmbeddings, fields, stored.agency_code ?? '', stored.aln_codes ?? [], fin, orgProfile, craSnapshot, aff,
+                  trackRecordFor(success, fields, stored.funder_id as string | null));
+                if (bd.composite >= MIN_STORE_SCORE) {
+                  await supabase.from('match_results').upsert({
+                    grant_id: existing.id, org_id: orgId, composite_score: bd.composite, semantic_similarity: bd.semantic,
+                    eligibility_score: bd.eligibility, financial_score: fin.score, historical_score: bd.historical, strategic_score: bd.strategic,
+                    funder_affinity_score: bd.funder_affinity ?? 35, pipeline_stage: 'discovered',
+                    eligibility_flags: getEligibilityFlags(fields, orgProfile), financial_signals: fin.signals,
+                    recommendation: recommendationFor(bd, fields, orgProfile),
+                  }, { onConflict: 'grant_id,org_id' });
+                  if (bd.composite >= 70) highMatches++; else if (bd.composite >= 40) mediumMatches++;
+                } else belowThreshold++;
+              }
+            }
+            continue;
+          }
 
           // ── 3. Claude extraction ──────────────────────────────────────────
           const fullText = [
@@ -405,6 +462,7 @@ export async function runDiscovery(params: SearchParams, orgId?: string, orgCode
             hit.agencyCode, hit.alnlist || [], financialResult, orgProfile,
             craSnapshot,
             funderAffinity,
+            trackRecordFor(success, extractedFields, null),
           );
 
           // ── 8. Minimum score gate — skip low-signal grants ─────────────────
@@ -451,10 +509,7 @@ export async function runDiscovery(params: SearchParams, orgId?: string, orgCode
           // Prefix the recommendation with the matched program so the user
           // sees which of their programs this grant is for — the most
           // valuable signal in the per-program scoring rebuild.
-          const baseRec = generateRecommendation(scoreBreakdown, extractedFields, orgProfile);
-          const recommendation = scoreBreakdown.matchedProgram
-            ? `Best program fit: ${scoreBreakdown.matchedProgram}. ${baseRec}`
-            : baseRec;
+          const recommendation = recommendationFor(scoreBreakdown, extractedFields, orgProfile);
           const eligibilityFlags = getEligibilityFlags(extractedFields, orgProfile);
 
           await supabase.from('match_results').upsert({
@@ -489,6 +544,9 @@ export async function runDiscovery(params: SearchParams, orgId?: string, orgCode
     // everything else (no-op when the org has never edited Settings).
     if (orgId) {
       try {
+        // Learned mode: the blend from the organization's own history becomes its
+        // weights, unless someone set weights by hand in Settings (those always win).
+        if (success) await applyLearnedWeights(orgId, success.weights);
         const { weights } = await getMatchConfig(orgId);
         await recomputeComposites(orgId, weights);
       } catch (e) {

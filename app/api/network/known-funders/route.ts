@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { revalidateSuccessProfile } from '@/lib/success-profile/load';
 import { getAuthContext } from '@/lib/auth-context';
 import { createServerClient } from '@/lib/supabase';
 import { listKnownFunders, recordKnownFunder, removeKnownFunder, type KnownRelationship } from '@/lib/known-funders';
@@ -42,6 +43,7 @@ export async function POST(req: NextRequest) {
       name, network_org_id: networkOrgId, relationship, last_gift_year,
       notes: typeof body.notes === 'string' ? body.notes.trim() || null : null, source: 'manual',
     }, ctx.email);
+    revalidateSuccessProfile(ctx.orgId);   // a recorded funder relationship feeds the repeat-vs-first-ask analysis
     return NextResponse.json({ ok: true, ...res });
   } catch (e) { return NextResponse.json({ error: e instanceof Error ? e.message : 'Failed' }, { status: 400 }); }
 }
@@ -53,5 +55,6 @@ export async function DELETE(req: NextRequest) {
   const id = req.nextUrl.searchParams.get('id');
   if (!id) return NextResponse.json({ error: 'id is required' }, { status: 400 });
   const ok = await removeKnownFunder(createServerClient(), ctx.orgId, id);
+  if (ok) revalidateSuccessProfile(ctx.orgId);
   return ok ? NextResponse.json({ ok: true }) : NextResponse.json({ error: 'Not found' }, { status: 404 });
 }

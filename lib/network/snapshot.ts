@@ -4,6 +4,7 @@
 // carrying the same rows. Every sheet names its sources; the README and the
 // Data Dictionary travel inside the workbook so it reads on its own.
 
+import { getTenantProfile } from '@/lib/tenant/resolve';
 import * as XLSX from 'xlsx';
 import { createServerClient } from '@/lib/supabase';
 import { OWN_KINDS } from '@/lib/network/edges';
@@ -28,7 +29,8 @@ async function pageAll<T>(q: (from: number, to: number) => PromiseLike<{ data: u
 
 // ── The snapshot shape (JSON) ───────────────────────────────────────────────
 export interface Snapshot {
-  meta: { version: string; generated_at: string; org_id: string; org_name: string; counts: Record<string, number>; note: string };
+  /** org_short: what the organization is called in column names and the README (absent on CYC-era snapshots: "CYC"). */
+  meta: { version: string; generated_at: string; org_id: string; org_name: string; org_short?: string; counts: Record<string, number>; note: string };
   people: Array<Record<string, unknown>>;
   organizations: Array<Record<string, unknown>>;
   employments: Array<Record<string, unknown>>;
@@ -42,14 +44,27 @@ export interface Snapshot {
   refresh_log: Array<Record<string, unknown>>;
 }
 
-export function snapshotNames(date = new Date()): { xlsx: string; json: string; stamp: string } {
+export function snapshotNames(date = new Date(), short = 'CYC'): { xlsx: string; json: string; stamp: string } {
   const stamp = date.toISOString().slice(0, 10);
-  return { xlsx: `CYC Network Intelligence ${stamp}.xlsx`, json: `CYC Network Intelligence ${stamp}.json`, stamp };
+  return { xlsx: `${short} Network Intelligence ${stamp}.xlsx`, json: `${short} Network Intelligence ${stamp}.json`, stamp };
 }
+
+/**
+ * The workbook's fixed wording names the organization. It was written for
+ * CYC; for anyone else "CYC" reads as their short name and "Chicago Youth
+ * Centers" as their name. CYC's text is returned untouched.
+ */
+export function usText(text: string, short = 'CYC', name = 'Chicago Youth Centers'): string {
+  if (short === 'CYC') return text;
+  return text.replace(/Chicago Youth Centers/g, name).replace(/\bCYC\b/g, short);
+}
+const usKeys = (row: Record<string, unknown>, short: string): Record<string, unknown> =>
+  short === 'CYC' ? row : Object.fromEntries(Object.entries(row).map(([k, v]) => [usText(k, short), v]));
 
 /** Load every table the graph is made of, shaped for a reader, not for the app. */
 export async function buildSnapshot(db: Db, orgId: string): Promise<Snapshot> {
   const { data: org } = await db.from('organizations').select('name').eq('id', orgId).maybeSingle();
+  const short = (await getTenantProfile(db, orgId)).short;
   const [sources, people, emps, boards, rels, leads, runs, peers, grants] = await Promise.all([
     pageAll<Record<string, unknown>>((a, b) => db.from('network_sources').select('id, source_type, source_name, source_url, retrieved_at, publication_date, confidence, raw_reference').order('id').range(a, b)),
     pageAll<Record<string, unknown>>((a, b) => db.from('network_people').select('id, kind, name, board_role, current_title, current_org, organization_id, location, headline, linkedin_url, enriched_at, verification, status, note, source_id').eq('org_id', orgId).order('id').range(a, b)),
@@ -124,8 +139,8 @@ export async function buildSnapshot(db: Db, orgId: string): Promise<Snapshot> {
 
   const counts = { people: peopleRows.length, organizations: orgRows.length, employments: empRows.length, boards: boardRows.length, relationships: relRows.length, funding_events: fundRows.length, peer_organizations: peerRows.length, warm_paths: warmRows.length, leads: leadRows.length, sources: sourceRows.length, refresh_log: runRows.length };
   return {
-    meta: { version: SNAPSHOT_VERSION, generated_at: new Date().toISOString(), org_id: orgId, org_name: (org?.name as string) ?? 'Chicago Youth Centers', counts, note: 'Professional and public philanthropic information only. No home addresses, private phone numbers, family details or photos are collected. Personal emails from CYC\'s own workbook are never copied into this file.' },
-    people: peopleRows, organizations: orgRows, employments: empRows, boards: boardRows, relationships: relRows, funding_events: fundRows, peer_organizations: peerRows, warm_paths: warmRows, leads: leadRows, sources: sourceRows, refresh_log: runRows,
+    meta: { version: SNAPSHOT_VERSION, generated_at: new Date().toISOString(), org_id: orgId, org_name: (org?.name as string) ?? 'Chicago Youth Centers', org_short: short, counts, note: 'Professional and public philanthropic information only. No home addresses, private phone numbers, family details or photos are collected. Personal emails from CYC\'s own workbook are never copied into this file.' },
+    people: peopleRows.map(r => usKeys(r, short)), organizations: orgRows, employments: empRows, boards: boardRows, relationships: relRows.map(r => usKeys(r, short)), funding_events: fundRows, peer_organizations: peerRows, warm_paths: warmRows.map(r => usKeys(r, short)), leads: leadRows, sources: sourceRows, refresh_log: runRows,
   };
 }
 
@@ -158,13 +173,15 @@ export const DATA_DICTIONARY: Array<{ sheet: string; column: string; description
 // ── Workbook (pure: testable without a database) ────────────────────────────
 export function workbookFromSnapshot(s: Snapshot): XLSX.WorkBook {
   const book = XLSX.utils.book_new();
+  const short = s.meta.org_short ?? 'CYC';
+  const us = (t: string) => usText(t, short, s.meta.org_name);
   const add = (name: string, rows: Array<Record<string, unknown>>, widths?: number[]) => {
     const ws = rows.length ? XLSX.utils.json_to_sheet(rows) : XLSX.utils.aoa_to_sheet([['(no rows)']]);
     if (widths) ws['!cols'] = widths.map(wch => ({ wch }));
     else if (rows.length) ws['!cols'] = Object.keys(rows[0]).map(k => ({ wch: Math.min(60, Math.max(10, ...rows.slice(0, 200).map(r => String(r[k] ?? '').length), k.length)) }));
     XLSX.utils.book_append_sheet(book, ws, name);
   };
-  const readme: string[][] = [
+  const readme: string[][] = ([
     ['CYC Network Intelligence — snapshot'],
     ['Generated', s.meta.generated_at],
     ['Organization', s.meta.org_name],
@@ -181,13 +198,13 @@ export function workbookFromSnapshot(s: Snapshot): XLSX.WorkBook {
     ...SHEETS.filter(n => KEY_OF[n]).map(n => [n, String(s.meta.counts[KEY_OF[n] as string] ?? 0)]),
     [''],
     ['Machine-readable copy', 'The .json file with the same date carries these rows verbatim.'],
-  ];
+  ] as string[][]).map(row => row.map(us));
   const ws = XLSX.utils.aoa_to_sheet(readme); ws['!cols'] = [{ wch: 22 }, { wch: 110 }];
   XLSX.utils.book_append_sheet(book, ws, 'README');
   add('People', s.people); add('Organizations', s.organizations); add('Employments', s.employments); add('Boards', s.boards);
   add('Relationships', s.relationships); add('Funding Events', s.funding_events); add('Peer Organizations', s.peer_organizations);
   add('Warm Paths', s.warm_paths); add('Leads', s.leads); add('Sources', s.sources); add('Refresh Log', s.refresh_log);
-  add('Data Dictionary', DATA_DICTIONARY.map(d => ({ 'Sheet': d.sheet, 'Column': d.column, 'Description': d.description })), [20, 22, 110]);
+  add('Data Dictionary', DATA_DICTIONARY.map(d => ({ 'Sheet': d.sheet, 'Column': us(d.column), 'Description': us(d.description) })), [20, 22, 110]);
   return book;
 }
 

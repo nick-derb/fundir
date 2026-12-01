@@ -8,6 +8,9 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
+/** Which organization to run for: --org=CODE (CYC2026 by default). */
+const ORG_CODE = process.argv.find(a => a.startsWith('--org='))?.slice('--org='.length) ?? 'CYC2026';
+
 function loadEnv() {
   const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
   for (const line of readFileSync(join(ROOT, '.env.local'), 'utf8').split(/\r?\n/)) {
@@ -27,7 +30,7 @@ async function main() {
   const { createServerClient } = await import('@/lib/supabase');
   const { generateUntappedFunders, rescoreLeads } = await import('@/lib/network/opportunity');
   const db = createServerClient();
-  const { data: org } = await db.from('organizations').select('id').eq('org_code', 'CYC2026').single();
+  const { data: org } = await db.from('organizations').select('id').eq('org_code', ORG_CODE).single();
   if (!org) throw new Error('CYC org not found');
   const orgId = org.id as string;
 

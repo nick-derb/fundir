@@ -28,32 +28,13 @@ import { loadOrgCraSnapshot } from '@/lib/cra/repo';
 import {
   loadFunderAffinitySnapshot, computeFunderAffinity,
 } from '@/lib/factors/funder-affinity';
-import { CYC_PROFILE } from '@/lib/cyc-profile';
-import { YMCA_MATCH_PROFILE } from '@/lib/ymca-live-data';
 import type { OrgMatchProfile } from '@/lib/matching';
+import { resolveOrgMatchProfile } from '@/lib/discovery/org-match-profile';
+import { getTenantProfile } from '@/lib/tenant/resolve';
+import { getSuccessProfile } from '@/lib/success-profile/load';
+import { trackRecordFit } from '@/lib/success-profile/analyze';
+import { applyLearnedWeights, getMatchConfig, recomputeComposites } from '@/lib/match-config';
 import type { ExtractedFields } from '@/types';
-
-const FIXTURE_PROFILES: Record<string, OrgMatchProfile> = {
-  CYC2026: CYC_PROFILE as unknown as OrgMatchProfile,
-  YOM2026: YMCA_MATCH_PROFILE,
-};
-
-function genericProfile(state: string, stateLabel: string): OrgMatchProfile {
-  return {
-    name:              'Nonprofit Organization',
-    mission:           'Community-serving nonprofit.',
-    city:              stateLabel,
-    state,
-    annualBudget:      1_000_000,
-    sites:             1,
-    gataRegistered:    false,
-    orgGrantMin:       10_000,
-    orgGrantMax:       500_000,
-    targetPopulations: ['community', 'low-income', 'underserved'],
-    programs:          [{ name: 'Community Services', areas: ['community', 'social services'] }],
-    historicalWinRates: {},
-  };
-}
 
 /**
  * Build the per-program embedding refs. Replicates the helper in
@@ -122,10 +103,13 @@ export async function rescoreOrgCorpus(orgIdInput: string, orgCode: string): Pro
   const db = createServerClient();
 
   const orgConfig    = await getOrgConfig(orgCode);
-  const baseProfile  = FIXTURE_PROFILES[orgCode] ?? genericProfile(
-    orgConfig?.region?.geo_scope?.states?.[0] ?? '',
-    orgConfig?.region?.name ?? '',
-  );
+  const baseProfile  = await resolveOrgMatchProfile(orgCode, orgIdInput, {
+    state: orgConfig?.region?.geo_scope?.states?.[0] ?? '',
+    label: orgConfig?.region?.name ?? '',
+  });
+  // Learned mode: the track-record factor comes from the organization's own wins and misses.
+  const tenant  = await getTenantProfile(db, orgIdInput);
+  const success = tenant.scoring === 'learned' ? await getSuccessProfile(orgIdInput).catch(() => null) : null;
 
   // Segment-scoped exclusion rules. Without this, rescore would use
   // the matcher's built-in DEFAULT_ lists, which don't carry tenant-
@@ -249,17 +233,22 @@ export async function rescoreOrgCorpus(orgIdInput: string, orgCode: string): Pro
       (grant.funder_id as string | null) ?? null,
       affinitySnapshot,
     );
+    const ask = Number(extractedFields.award_ceiling ?? extractedFields.award_floor) || null;
+    const funderType = grant.funder_id ? 'private_foundation' as const : 'government' as const;
     const breakdown = computeMatchScore(
       embedding, programEmbeddings, extractedFields,
       grant.agency_code ?? '', grant.aln_codes ?? [],
       financialResult, orgProfile, craSnapshot,
       funderAffinity,
+      success ? (program?: string) => trackRecordFit(success, { funderType, ask, program: program ?? null }) : undefined,
     );
 
     const baseRec = generateRecommendation(breakdown, extractedFields, orgProfile);
-    const recommendation = breakdown.matchedProgram
+    const withProgram = breakdown.matchedProgram
       ? `Best program fit: ${breakdown.matchedProgram}. ${baseRec}`
       : baseRec;
+    const why = breakdown.trackRecordReasons?.slice(0, 2) ?? [];
+    const recommendation = why.length ? `${withProgram} Track record: ${why.join('; ')}.` : withProgram;
     const eligibilityFlags = getEligibilityFlags(extractedFields, orgProfile);
 
     if (breakdown.craEvidence?.lmi_match) cra_boosts += 1;
@@ -278,6 +267,8 @@ export async function rescoreOrgCorpus(orgIdInput: string, orgCode: string): Pro
           financial_score:     breakdown.financial_990,
           historical_score:    breakdown.historical,
           strategic_score:     breakdown.strategic,
+          // Stored so a weight change in Settings recomputes this row from its real affinity.
+          funder_affinity_score: breakdown.funder_affinity ?? 35,
           eligibility_flags:   eligibilityFlags,
           financial_signals:   financialResult.signals,
           recommendation,
@@ -313,6 +304,16 @@ export async function rescoreOrgCorpus(orgIdInput: string, orgCode: string): Pro
     } else {
       pruned = count ?? 0;
     }
+  }
+
+  // The scorer applies the engine's built-in weights; bring the composites onto the
+  // organization's own weights (its learned blend, unless set by hand in Settings).
+  try {
+    if (success) await applyLearnedWeights(orgIdInput, success.weights);
+    const { weights } = await getMatchConfig(orgIdInput);
+    await recomputeComposites(orgIdInput, weights);
+  } catch (err) {
+    errors.push(`recompute under org weights: ${String(err)}`);
   }
 
   return {

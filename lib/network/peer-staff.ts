@@ -12,6 +12,8 @@
 //   company ──employee search × keywords──▶ hits, scored on title, top N kept
 //   kept people ──enrich──▶ career + education ──▶ edges to CYC people (derive)
 
+import { getTenantProfile } from '@/lib/tenant/resolve';
+import { CHICAGO_GEO } from '@/lib/tenant/geo';
 import { createServerClient } from '@/lib/supabase';
 import { enrichProfile, searchEmployees, isLinkedInConfigured, CallBudget, type EmployeeHit } from '@/lib/network/linkedin';
 import { resolveCompanyMemo } from '@/lib/network/refresh';
@@ -43,14 +45,14 @@ export function titleTier(title: string | null, headline: string | null): 'devel
 export interface ScoredHit { hit: EmployeeHit; score: number; tier: 'development' | 'executive' }
 
 /** Which hits are worth a seat in the graph, and why. */
-export function scorePeerHit(hit: EmployeeHit): ScoredHit | null {
+export function scorePeerHit(hit: EmployeeHit, local: RegExp = CHICAGO_GEO.locationTerms): ScoredHit | null {
   const t = `${hit.title ?? ''} ${hit.headline ?? ''}`.replace(NOT_FUNDRAISING, ' ');
   if (TITLE_NOISE.test(t) && !TITLE_STRONG.test(t)) return null;
   let score = 0; let tier: ScoredHit['tier'] | null = null;
   if (TITLE_STRONG.test(t)) { score += 45; tier = 'development'; }
   if (TITLE_EXEC.test(t)) { score += 25; tier = tier ?? 'executive'; }
   if (!tier) return null;
-  if (/chicago|illinois|\bil\b/i.test(hit.location ?? '')) score += 15;
+  if (local.test(hit.location ?? '')) score += 15;
   if (/chief|ceo|president|executive director/i.test(t)) score += 10;
   return { hit, score: Math.min(100, score), tier };
 }
@@ -149,7 +151,8 @@ export async function runPeerStaffStep(orgId: string, opts: { maxEnrich?: number
   const next = opts.scan === false ? undefined : targets.find(isPending);
   if (next) {
     try {
-      const match = await resolveCompanyMemo(db, next.searchName, budget);
+      const tenantGeo = (await getTenantProfile(db, orgId)).geo;
+      const match = await resolveCompanyMemo(db, next.searchName, budget, tenantGeo.locationTerms);
       if (!match) {
         await db.from('network_peer_scans').upsert({ org_id: orgId, peer_organization_id: next.orgId, company: next.searchName, status: 'no_company', note: 'No matching LinkedIn company found', scanned_at: new Date().toISOString(), hits: 0, kept: 0, searches: [] }, { onConflict: 'org_id,peer_organization_id' });
         errors.push(`${next.name}: no matching LinkedIn company found`);
@@ -164,7 +167,7 @@ export async function runPeerStaffStep(orgId: string, opts: { maxEnrich?: number
           catch (e) { errors.push(`${next.name} (${keyword}): ${e instanceof Error ? e.message : 'search failed'}`); if (/budget exhausted/i.test(String(e))) break; }
           let kept = 0;
           for (const h of hits) {
-            const s = scorePeerHit(h);
+            const s = scorePeerHit(h, tenantGeo.locationTerms);
             if (!s) continue;
             kept++;
             const cur = byUrl.get(h.url);

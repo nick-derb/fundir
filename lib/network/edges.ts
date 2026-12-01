@@ -9,6 +9,7 @@
 //   probable  — both facts cited, no dates to prove overlap
 //   inferred  — at least one uncited fact, or a name-based link
 
+import { getTenantProfile } from '@/lib/tenant/resolve';
 import { createServerClient } from '@/lib/supabase';
 import { normalizeOrgName, yearsOverlap } from '@/lib/network/normalize';
 
@@ -231,14 +232,16 @@ async function loadGraphInput(db: Db, orgId: string): Promise<GraphInput> {
     const { data } = await db.from('network_organizations').select('id, name, organization_type').in('id', list.slice(i, i + 300));
     for (const o of data ?? []) orgs.set(o.id as string, o as EdgeOrg);
   }
-  const { data: cyc } = await db.from('network_organizations').select('id').eq('ein', '362344429').maybeSingle();
-  return { cycOrgId: cyc?.id ?? null, people, employments, educations, boards, orgs };
+  // "Us": the tenant's own node (CYC's for CYC).
+  return { cycOrgId: (await getTenantProfile(db, orgId)).ownNodeId, people, employments, educations, boards, orgs };
 }
 
 /** Edges that need other tables: CYC's recorded relationships, CRA geography, peer funding, second-degree leads. */
 async function crossTableEdges(db: Db, orgId: string, cycOrgId: string | null): Promise<DerivedEdge[]> {
   const edges: DerivedEdge[] = [];
   if (!cycOrgId) return edges;
+  const T = await getTenantProfile(db, orgId);
+  const S = T.short;
 
   // existing_cyc_relationship — self-reported funder relationships (banks) + awarded Instrumentl funders.
   const { data: rels } = await db.from('org_funder_relationships').select('funder_id, status, source, notes').eq('organization_id', orgId);
@@ -248,7 +251,7 @@ async function crossTableEdges(db: Db, orgId: string, cycOrgId: string | null): 
     edges.push({
       relationship_type: 'existing_cyc_relationship', source_organization_id: cycOrgId, target_organization_id: o.id as string,
       relationship_strength: 10, confidence: r.source === 'self_reported' ? 0.9 : 0.7, verification: 'verified',
-      evidence: { summary: `CYC has an ${r.status} relationship with ${o.name} (${r.source})`, status: r.status, notes: r.notes }, source_type: DERIVED,
+      evidence: { summary: `${S} has an ${r.status} relationship with ${o.name} (${r.source})`, status: r.status, notes: r.notes }, source_type: DERIVED,
     });
   }
   const { data: subs } = await db.from('cyc_grant_submissions').select('funder_name, outcome, amount_awarded, status').eq('org_id', orgId).eq('outcome', 'awarded');
@@ -264,7 +267,7 @@ async function crossTableEdges(db: Db, orgId: string, cycOrgId: string | null): 
     edges.push({
       relationship_type: 'existing_cyc_relationship', source_organization_id: cycOrgId, target_organization_id: hits[0].id as string,
       relationship_strength: 10, confidence: 0.9, verification: 'verified',
-      evidence: { summary: `${hits[0].name} has funded CYC (${v.n} award${v.n === 1 ? '' : 's'}${v.amount ? `, $${Math.round(v.amount).toLocaleString('en-US')}` : ''}) per Instrumentl`, awards: v.n, amount: v.amount }, source_type: DERIVED,
+      evidence: { summary: `${hits[0].name} has funded ${S} (${v.n} award${v.n === 1 ? '' : 's'}${v.amount ? `, $${Math.round(v.amount).toLocaleString('en-US')}` : ''}) per Instrumentl`, awards: v.n, amount: v.amount }, source_type: DERIVED,
     });
   }
 
@@ -279,7 +282,7 @@ async function crossTableEdges(db: Db, orgId: string, cycOrgId: string | null): 
       edges.push({
         relationship_type: 'geographic_overlap', source_organization_id: cycOrgId, target_organization_id: o.id as string,
         relationship_strength: 8, confidence: conf, verification: a.source === 'manual_seed' ? 'probable' : 'verified',
-        evidence: { summary: `${o.name}'s CRA assessment area covers CYC's census tract ${orgRow.census_tract}`, tract: orgRow.census_tract, aa_source: a.source }, source_type: DERIVED,
+        evidence: { summary: `${o.name}'s CRA assessment area covers ${T.possessive} census tract ${orgRow.census_tract}`, tract: orgRow.census_tract, aa_source: a.source }, source_type: DERIVED,
       });
     }
   }
@@ -303,7 +306,7 @@ async function crossTableEdges(db: Db, orgId: string, cycOrgId: string | null): 
       edges.push({
         relationship_type: 'philanthropic_overlap', source_organization_id: v.funder, target_organization_id: v.peer,
         relationship_strength: 20, confidence: v.conf, verification: v.cited ? 'verified' : 'inferred',
-        evidence: { summary: `${v.events} grant${v.events === 1 ? '' : 's'} to a CYC peer, most recent FY${v.last}${v.amount ? `, $${Math.round(v.amount).toLocaleString('en-US')}` : ''}`, events: v.events, amount: v.amount, last_year: v.last },
+        evidence: { summary: `${v.events} grant${v.events === 1 ? '' : 's'} to a ${S} peer, most recent FY${v.last}${v.amount ? `, $${Math.round(v.amount).toLocaleString('en-US')}` : ''}`, events: v.events, amount: v.amount, last_year: v.last },
         source_id: v.source_id, source_type: DERIVED,
       });
     }

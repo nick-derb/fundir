@@ -1,6 +1,10 @@
 'use server';
 
 import { createServerClient } from '@/lib/supabase';
+import { requireOrgAccess } from '@/lib/org-access';
+import { autoPinOrg } from '@/lib/tenant/pin';
+import { clearTenantCache } from '@/lib/tenant/resolve';
+import { clearMatchProfileCache } from '@/lib/discovery/org-match-profile';
 import { revalidatePath } from 'next/cache';
 
 export interface OrgProfileData {
@@ -79,6 +83,7 @@ export async function getOrgProfile(orgCode: string): Promise<{
   updatedAt: string | null;
   updatedBy: string | null;
 } | null> {
+  await requireOrgAccess(orgCode);
   const supabase = createServerClient();
   const { data } = await supabase
     .from('organizations')
@@ -102,6 +107,8 @@ export async function saveOrgProfile(
   profile: Partial<OrgProfileData>,
   userEmail: string,
 ): Promise<{ success: boolean; error?: string }> {
+  let orgId: string;
+  try { orgId = (await requireOrgAccess(orgCode)).orgId; } catch (e) { return { success: false, error: (e as Error).message }; }
   const supabase = createServerClient();
 
   // Validate revenue percentages add up reasonably (soft warning, not hard block)
@@ -130,6 +137,10 @@ export async function saveOrgProfile(
 
   if (error) return { success: false, error: error.message };
 
+  // The profile feeds grant matching and the network engine (mission, programs, budget, field);
+  // a mission that reads as youth work (say) also pins an unpinned org to that segment.
+  try { await autoPinOrg(supabase, orgId); } catch { /* pins are a convenience; the profile is saved */ }
+  clearTenantCache(orgId); clearMatchProfileCache(orgId);
   revalidatePath('/org');
   revalidatePath('/dashboard');
 
@@ -146,6 +157,7 @@ export async function addGrantRecord(
   list: 'grant_history' | 'pending_grants' | 'awarded_grants',
   record: Omit<GrantRecord, 'id'>,
 ): Promise<{ success: boolean; error?: string }> {
+  try { await requireOrgAccess(orgCode); } catch (e) { return { success: false, error: (e as Error).message }; }
   const supabase = createServerClient();
   const { data: existing } = await supabase
     .from('organizations')
@@ -172,6 +184,7 @@ export async function removeGrantRecord(
   list: 'grant_history' | 'pending_grants' | 'awarded_grants',
   recordId: string,
 ): Promise<void> {
+  await requireOrgAccess(orgCode);
   const supabase = createServerClient();
   const { data: existing } = await supabase
     .from('organizations')

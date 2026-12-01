@@ -25,10 +25,13 @@ import {
   getCachedHandles, setCachedHandles, invalidateHandles,
 } from '@/lib/data-hub-state';
 import { resolveDrive, PERSONAL_DRIVE } from '@/lib/sharepoint';
+import { createServerClient } from '@/lib/supabase';
+import { orgShortName } from '@/lib/org-label';
+import { CYC_ORG_CODE } from '@/lib/tenant/profile';
 
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 
-export const HUB_FOLDER    = 'CYC Data Hub';
+export const HUB_FOLDER    = 'CYC Data Hub';   // CYC's; every organization's own name comes from hubNamesFor()
 const DOCS_FOLDER          = 'Documents';
 const WORKBOOK_NAME        = 'CYC Data Collection.xlsx';
 const SHEET_NAME           = 'Data';
@@ -134,9 +137,32 @@ async function moveItem(token: string, base: string, item: ChildItem, parentId: 
   if (!res.ok) throw new Error(`Graph API ${res.status}: ${await res.text()}`);
 }
 
-const STRAY_HUB_RE = /^CYC Data Hub \d+$/;
+const STRAY_HUB_RE = /^CYC Data Hub \d+$/;   // CYC's; see hubNamesFor()
 /** On the personal drive even the un-numbered hub is a stray once SharePoint is in use. */
 const PERSONAL_HUB_RE = /^CYC Data Hub( \d+)?$/;
+
+/**
+ * The hub's folder and workbook names, per organization: "<short name> Data
+ * Hub" and "<short name> Data Collection.xlsx". CYC's are the names its
+ * OneDrive already holds ("CYC Data Hub", "CYC Data Collection.xlsx").
+ */
+export interface HubNames { folder: string; workbook: string; stray: RegExp; personal: RegExp }
+const CYC_HUB_NAMES: HubNames = { folder: HUB_FOLDER, workbook: WORKBOOK_NAME, stray: STRAY_HUB_RE, personal: PERSONAL_HUB_RE };
+const hubNamesCache = new Map<string, Promise<HubNames>>();
+export function hubNamesFor(orgCode: string): Promise<HubNames> {
+  if (orgCode === CYC_ORG_CODE) return Promise.resolve(CYC_HUB_NAMES);
+  const hit = hubNamesCache.get(orgCode);
+  if (hit) return hit;
+  const p = (async () => {
+    const { data } = await createServerClient().from('organizations').select('name').eq('org_code', orgCode).maybeSingle();
+    const short = orgShortName((data?.name as string | null) ?? orgCode);
+    const folder = `${short} Data Hub`;
+    const esc = folder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return { folder, workbook: `${short} Data Collection.xlsx`, stray: new RegExp(`^${esc} \\d+$`), personal: new RegExp(`^${esc}( \\d+)?$`) };
+  })().catch(e => { hubNamesCache.delete(orgCode); throw e; });
+  hubNamesCache.set(orgCode, p);
+  return p;
+}
 /** What the last discovery on this instance tidied — surfaced by hubDiagnostics. */
 let lastMerge: { folders: number; files: number; rows: number; removed: number; sweptPersonal: boolean; capped: boolean; at: string } | null = null;
 
@@ -150,11 +176,11 @@ interface FoundHub { driveId: string; id: string; name: string; webUrl: string |
  * so a hub that landed on the wrong site or drive is found, not guessed at.
  * Returns [] when search is unavailable (older token without Sites scope).
  */
-async function findHubFoldersEverywhere(token: string): Promise<FoundHub[]> {
+async function findHubFoldersEverywhere(token: string, names: HubNames = CYC_HUB_NAMES): Promise<FoundHub[]> {
   try {
     const res = await graphFetch(token, '/search/query', {
       method: 'POST',
-      body: JSON.stringify({ requests: [{ entityTypes: ['driveItem'], query: { queryString: `"${HUB_FOLDER}" isDocument<>true` }, from: 0, size: 50 }] }),
+      body: JSON.stringify({ requests: [{ entityTypes: ['driveItem'], query: { queryString: `"${names.folder}" isDocument<>true` }, from: 0, size: 50 }] }),
     });
     const data = await res.json() as { value?: Array<{ hitsContainers?: Array<{ hits?: Array<{ resource?: Record<string, unknown> }> }> }> };
     const out: FoundHub[] = [];
@@ -162,7 +188,7 @@ async function findHubFoldersEverywhere(token: string): Promise<FoundHub[]> {
       for (const h of c.hits ?? []) {
         const r = h.resource ?? {};
         const name = String(r.name ?? '');
-        if (!PERSONAL_HUB_RE.test(name)) continue;
+        if (!names.personal.test(name)) continue;
         const parent = (r.parentReference ?? {}) as { driveId?: string; path?: string };
         if (!parent.driveId || !r.id) continue;
         out.push({ driveId: parent.driveId, id: String(r.id), name, webUrl: (r.webUrl as string) ?? null, parentPath: parent.path ?? null });
@@ -211,7 +237,7 @@ async function copyAcrossDrives(token: string, srcBase: string, item: ChildItem,
  * it left off on the next discovery or repair.
  */
 async function mergeStrayHubFolders(
-  token: string, base: string, docsId: string, workbookId: string, tableName: string,
+  token: string, base: string, docsId: string, workbookId: string, tableName: string, names: HubNames = CYC_HUB_NAMES,
 ): Promise<NonNullable<typeof lastMerge>> {
   const out = { folders: 0, files: 0, rows: 0, removed: 0, sweptPersonal: false, capped: false, at: new Date().toISOString() };
   const deadline = Date.now() + 38_000;
@@ -219,24 +245,24 @@ async function mergeStrayHubFolders(
 
   // Which drives to sweep: the hub's own drive for numbered copies; when the
   // hub is on SharePoint, the connecting user's OneDrive for any copy at all.
-  const sweeps: Array<{ srcBase: string; re: RegExp; sameDrive: boolean; only?: Set<string> }> = [{ srcBase: base, re: STRAY_HUB_RE, sameDrive: true }];
+  const sweeps: Array<{ srcBase: string; re: RegExp; sameDrive: boolean; only?: Set<string> }> = [{ srcBase: base, re: names.stray, sameDrive: true }];
   if (destDriveId) {
-    sweeps.push({ srcBase: '/me/drive', re: PERSONAL_HUB_RE, sameDrive: false });
+    sweeps.push({ srcBase: '/me/drive', re: names.personal, sameDrive: false });
     out.sweptPersonal = true;
     // …and any other drive where search finds one (a different site, another
     // library): sweep just those folders, whatever their number.
     const byDrive = new Map<string, Set<string>>();
     let personalDriveId: string | null = null;
     try { personalDriveId = ((await (await graphFetch(token, '/me/drive?$select=id')).json()) as { id?: string }).id ?? null; } catch { /* no personal drive */ }
-    for (const f of await findHubFoldersEverywhere(token)) {
-      if (f.driveId === destDriveId && f.name === HUB_FOLDER) continue;   // the real one
+    for (const f of await findHubFoldersEverywhere(token, names)) {
+      if (f.driveId === destDriveId && f.name === names.folder) continue;   // the real one
       if (f.driveId === destDriveId) continue;                          // same drive: first sweep has it
       if (f.driveId === personalDriveId) continue;                      // the /me/drive sweep has it
       if (!byDrive.has(f.driveId)) byDrive.set(f.driveId, new Set());
       byDrive.get(f.driveId)!.add(f.id);
     }
     for (const [driveId, ids] of byDrive) {
-      sweeps.push({ srcBase: `/drives/${driveId}`, re: PERSONAL_HUB_RE, sameDrive: false, only: ids });
+      sweeps.push({ srcBase: `/drives/${driveId}`, re: names.personal, sameDrive: false, only: ids });
     }
   }
 
@@ -267,7 +293,7 @@ async function mergeStrayHubFolders(
           }
           continue;
         }
-        if (!kid.folder && kid.name === WORKBOOK_NAME) {
+        if (!kid.folder && kid.name === names.workbook) {
           // Only rows beyond the header are worth carrying over.
           const ur = await graphFetch(
             token,
@@ -304,11 +330,11 @@ async function mergeStrayHubFolders(
  * + table), and documents folder all exist. This is the expensive path — it only
  * runs on a cache miss (see resolveHandles).
  */
-async function discoverHandles(token: string, base: string): Promise<HubHandles> {
-  const hub = await findOrCreateFolder(token, HUB_FOLDER, undefined, base);
+async function discoverHandles(token: string, base: string, names: HubNames = CYC_HUB_NAMES): Promise<HubHandles> {
+  const hub = await findOrCreateFolder(token, names.folder, undefined, base);
 
   // ── Workbook ──
-  let workbook = await findChild(token, hub.id, WORKBOOK_NAME, base);
+  let workbook = await findChild(token, hub.id, names.workbook, base);
   if (!workbook) {
     // A zero-byte .xlsx is not a valid workbook — build a real one (header row)
     // with SheetJS and upload the bytes.
@@ -318,7 +344,7 @@ async function discoverHandles(token: string, base: string): Promise<HubHandles>
     const buf = XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
 
     const res = await fetch(
-      `${GRAPH}${base}/items/${hub.id}:/${encodeURIComponent(WORKBOOK_NAME)}:/content`,
+      `${GRAPH}${base}/items/${hub.id}:/${encodeURIComponent(names.workbook)}:/content`,
       {
         method: 'PUT',
         headers: {
@@ -364,7 +390,7 @@ async function discoverHandles(token: string, base: string): Promise<HubHandles>
   // Sweep any "CYC Data Hub 1/2/3…" duplicates back into this one. Best
   // effort: discovery must never fail because a stray could not be tidied.
   try {
-    const merged = await mergeStrayHubFolders(token, base, docs.id, workbook!.id, tableName);
+    const merged = await mergeStrayHubFolders(token, base, docs.id, workbook!.id, tableName, names);
     lastMerge = merged;
     console.log(`[data-hub] discovery on ${base}: ${merged.folders} stray hub folder(s), moved ${merged.files} file(s) + ${merged.rows} row(s), removed ${merged.removed}${merged.capped ? ' (time-capped, will continue)' : ''}`);
   } catch (err) {
@@ -385,7 +411,7 @@ async function discoverHandles(token: string, base: string): Promise<HubHandles>
 async function resolveHandles(token: string, orgCode: string, base: string): Promise<HubHandles> {
   const cached = await getCachedHandles(orgCode);
   if (cached) return cached;
-  const handles = await discoverHandles(token, base);
+  const handles = await discoverHandles(token, base, await hubNamesFor(orgCode));
   await setCachedHandles(orgCode, handles);
   return handles;
 }
@@ -418,7 +444,7 @@ async function withHandles<T>(
   } catch (err) {
     if (!isNotFound(err)) throw err;
     await invalidateHandles(orgCode);
-    const fresh = await discoverHandles(token, base);
+    const fresh = await discoverHandles(token, base, await hubNamesFor(orgCode));
     await setCachedHandles(orgCode, fresh);
     return fn(fresh, base);
   }
@@ -608,7 +634,8 @@ export async function hubDiagnostics(token: string, orgCode: string): Promise<{
   const rootRes = await graphFetch(token, `${base}/root/children?$select=id,name,folder,webUrl&$top=200`);
   const rootItems = ((await rootRes.json()).value ?? []) as ChildItem[];
   const root = rootItems.map(c => ({ name: c.name, folder: !!c.folder, webUrl: c.webUrl ?? null }));
-  const hubItem = rootItems.find(c => c.folder && c.name === HUB_FOLDER);
+  const names = await hubNamesFor(orgCode);
+  const hubItem = rootItems.find(c => c.folder && c.name === names.folder);
   const hub = hubItem ? (await listChildren(token, base, hubItem.id)).map(c => ({ name: c.name, folder: !!c.folder })) : null;
   const cached = await getCachedHandles(orgCode);
   const documents = cached ? (await listChildren(token, base, cached.docsId).catch(() => [] as ChildItem[])).map(c => ({ name: c.name, folder: !!c.folder })) : null;
@@ -630,7 +657,7 @@ export async function hubDiagnostics(token: string, orgCode: string): Promise<{
   }
   // Search is an index and can lag a deletion by hours, so confirm each hit
   // against the drive itself before anyone acts on it.
-  const found = await Promise.all((await findHubFoldersEverywhere(token)).map(async f => {
+  const found = await Promise.all((await findHubFoldersEverywhere(token, names)).map(async f => {
     try {
       const r = await fetch(`${GRAPH}/drives/${f.driveId}/items/${f.id}?$select=id,name,deleted,parentReference,lastModifiedDateTime,createdBy`, { headers: { Authorization: `Bearer ${token}` } });
       if (r.status === 404) return { ...f, state: 'gone' as const };

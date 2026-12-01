@@ -5,6 +5,7 @@
 // classified against CYC's own funding history. All of it is read from the
 // graph; nothing here calls a provider.
 
+import { getTenantProfile } from '@/lib/tenant/resolve';
 import { createServerClient } from '@/lib/supabase';
 import { PEER_STAFF_KIND, CYC_SIDE_KINDS, titleTier } from '@/lib/network/peer-staff';
 
@@ -55,6 +56,10 @@ async function inChunks<T>(ids: string[], size: number, fn: (c: string[]) => Pro
 }
 
 export async function getPeerNetwork(db: Db, orgId: string): Promise<PeerNetwork> {
+  // Who "us" is, in the words of the why/next-move text (CYC's, exactly, for CYC).
+  const T = await getTenantProfile(db, orgId);
+  const S = T.short;
+  const us = (label: string) => (S === 'CYC' ? label : label.replace(/\bCYC\b/g, S));
   // ── CYC's own funding context: who funds CYC, who CYC is pursuing ──
   const [{ data: subs }, { data: cult }] = await Promise.all([
     db.from('cyc_grant_submissions').select('funder_name, outcome, stage').eq('org_id', orgId),
@@ -126,7 +131,7 @@ export async function getPeerNetwork(db: Db, orgId: string): Promise<PeerNetwork
       const o = oid ? others.get(oid) : undefined;
       if (!o || !CYC_SIDE_KINDS.has(o.kind) || seenPath.has(`${oid}|${e.relationship_type}`)) continue;
       seenPath.add(`${oid}|${e.relationship_type}`);
-      paths.push({ type: e.relationship_type, label: REL_LABEL[e.relationship_type] ?? e.relationship_type.replace(/_/g, ' '), verification: e.verification, person: { id: o.id, name: o.name, kind: o.kind, kindLabel: KIND_LABEL[o.kind] ?? o.kind, title: o.current_title }, summary: e.evidence?.summary ?? null });
+      paths.push({ type: e.relationship_type, label: us(REL_LABEL[e.relationship_type] ?? e.relationship_type.replace(/_/g, ' ')), verification: e.verification, person: { id: o.id, name: o.name, kind: o.kind, kindLabel: us(KIND_LABEL[o.kind] ?? o.kind), title: o.current_title }, summary: e.evidence?.summary ?? null });
     }
     paths.sort((a, b) => rank(b.verification) - rank(a.verification));
     const funderPast: PeerPerson['funderPast'] = [];
@@ -140,7 +145,7 @@ export async function getPeerNetwork(db: Db, orgId: string): Promise<PeerNetwork
       // The scan found them at the peer, but the profile says they have left: note when.
       if (!c.current && k === foundAtKey && funderKey(orgName) !== foundAtKey) { leftPeerYear = c.end ?? leftPeerYear; continue; }
       if (c.current) continue;
-      if (/chicago youth centers/i.test(c.org)) { cycAlumni = true; continue; }
+      if (T.ownNamePattern.test(c.org)) { cycAlumni = true; continue; }
       const rel = relation.get(k);
       if (rel) { if (!funderPast.some(f => funderKey(f.org) === k)) funderPast.push({ org: c.org, relation: rel }); continue; }
       if (peerFunderKeys.has(k)) { if (!funderPast.some(f => funderKey(f.org) === k)) funderPast.push({ org: c.org, relation: 'peer_funder' }); continue; }
@@ -149,7 +154,7 @@ export async function getPeerNetwork(db: Db, orgId: string): Promise<PeerNetwork
     }
     const tier = tierOf(r.current_title as string | null, r.headline as string | null);
     const moved = funderKey(orgName) !== foundAtKey;
-    const chicago = /chicago|illinois|\bil\b/i.test((r.location as string | null) ?? '');
+    const chicago = T.geo.locationTerms.test((r.location as string | null) ?? '');
     // What makes a person worth Elle's next hour, most decisive first: a documented
     // path to someone at CYC, then a past inside a funder CYC cares about, then how
     // much funding ground their organization shares with CYC, then seniority.
@@ -172,25 +177,25 @@ export async function getPeerNetwork(db: Db, orgId: string): Promise<PeerNetwork
     const why: string[] = [];
     if (moved) why.push(`Ran ${tier === 'development' ? 'fundraising' : 'work'} at ${foundAt}${leftPeerYear ? ` until ${leftPeerYear}` : ''} and ${retired ? 'has since retired' : `is now at ${orgName}`}: knows how that peer wins its grants, with no competitive tension left.`);
     for (const p of paths.slice(0, 3)) why.push(p.summary ? `${p.summary} (${p.person.kindLabel}${p.verification === 'verified' ? '' : `, ${p.verification}`}).` : `${p.label} with ${p.person.name}, ${p.person.kindLabel}.`);
-    if (cycAlumni) why.push('Worked at Chicago Youth Centers before this role.');
-    for (const f of funderPast.slice(0, 2)) why.push(f.relation === 'funds_cyc' ? `Previously at ${f.org}, which funds CYC.` : f.relation === 'cyc_pursuing' ? `Previously at ${f.org}, a funder CYC is pursuing.` : `Previously at ${f.org}, which funds one of CYC's peers.`);
-    for (const p of peerPast.slice(0, 2)) why.push(`Also worked at ${p}, another CYC peer.`);
+    if (cycAlumni) why.push(`Worked at ${T.name} before this role.`);
+    for (const f of funderPast.slice(0, 2)) why.push(f.relation === 'funds_cyc' ? `Previously at ${f.org}, which funds ${S}.` : f.relation === 'cyc_pursuing' ? `Previously at ${f.org}, a funder ${S} is pursuing.` : `Previously at ${f.org}, which funds one of ${T.possessive} peers.`);
+    for (const p of peerPast.slice(0, 2)) why.push(`Also worked at ${p}, another ${S} peer.`);
     const orgFunders = (peer?.funders ?? []).filter(f => f.relation !== 'untapped').slice(0, 3);
     const shares = orgFunders.filter(f => f.relation === 'funds_cyc').map(f => f.name);
     const chases = orgFunders.filter(f => f.relation === 'cyc_pursuing').map(f => f.name);
     const list = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}` : xs[0]);
-    if (shares.length) why.push(`${foundAt} is funded by ${list(shares)}, ${shares.length === 1 ? 'which also funds' : 'which also fund'} CYC.`);
-    if (chases.length) why.push(`${foundAt} is funded by ${list(chases)} — ${chases.length === 1 ? 'a funder' : 'funders'} CYC is pursuing.`);
-    if (orgUntapped > 0) why.push(`${orgUntapped} of ${foundAt}'s funders are ones CYC has never approached.`);
-    if (!why.length) why.push(tier === 'development' ? `Runs fundraising at ${orgName}, a close CYC peer: sees the same program officers CYC does.` : tier === 'executive' ? `Leads ${orgName}, a close CYC peer.` : `Staff at ${orgName}, a close CYC peer.`);
+    if (shares.length) why.push(`${foundAt} is funded by ${list(shares)}, ${shares.length === 1 ? 'which also funds' : 'which also fund'} ${S}.`);
+    if (chases.length) why.push(`${foundAt} is funded by ${list(chases)} — ${chases.length === 1 ? 'a funder' : 'funders'} ${S} is pursuing.`);
+    if (orgUntapped > 0) why.push(`${orgUntapped} of ${foundAt}'s funders are ones ${S} has never approached.`);
+    if (!why.length) why.push(tier === 'development' ? `Runs fundraising at ${orgName}, a close ${S} peer: sees the same program officers ${S} does.` : tier === 'executive' ? `Leads ${orgName}, a close ${S} peer.` : `Staff at ${orgName}, a close ${S} peer.`);
 
     const best = paths[0];
     const move = best
       ? `Ask ${best.person.name} (${best.person.kindLabel}) for an introduction; they were ${best.label}.`
-      : cycAlumni ? 'A CYC alum: a direct, friendly reach-out from Tina or Elle is appropriate.'
+      : cycAlumni ? `A ${S} alum: a direct, friendly reach-out from ${T.outreachBy} is appropriate.`
       : funderPast[0] ? `Reference their time at ${funderPast[0].org} when approaching that funder's program officer, or ask them how the foundation thinks.`
-      : moved ? `A former ${foundAt} insider, now outside it: ask how they approached the funders CYC shares with ${foundAt}.`
-      : orgUntapped > 0 ? `Peer-to-peer outreach: ask how ${foundAt} got in with the funders CYC has not approached.`
+      : moved ? `A former ${foundAt} insider, now outside it: ask how they approached the funders ${S} shares with ${foundAt}.`
+      : orgUntapped > 0 ? `Peer-to-peer outreach: ask how ${foundAt} got in with the funders ${S} has not approached.`
       : orgFunders.length ? `Peer-to-peer outreach: ask how ${foundAt} got in with ${orgFunders[0].name}.`
       : 'Peer-to-peer outreach: development leads at similar organizations trade program-officer intel freely.';
 

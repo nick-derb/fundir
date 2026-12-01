@@ -12,8 +12,11 @@
 
 import { createHash } from 'node:crypto';
 import { createServerClient } from '@/lib/supabase';
-import { loadSignalContext, signalsFor, type SignalContext, type TargetContext } from '@/lib/network/opportunity';
-import { scoreLead, PROGRAM_TERMS, POPULATION_TERMS, CHICAGO_TERMS, PROGRAM_OFFICER_TITLES, RELATIONSHIP_POINTS, NO_CYC_FUNDING, type Verification } from '@/lib/network/scoring';
+import { loadSignalContext, signalsFor, isLocalGrant, type SignalContext, type TargetContext } from '@/lib/network/opportunity';
+import { scoreLead, leadVoiceOf, noFundingText, PROGRAM_TERMS, POPULATION_TERMS, CHICAGO_TERMS, PROGRAM_OFFICER_TITLES, RELATIONSHIP_POINTS, type Verification } from '@/lib/network/scoring';
+import { populationPhrase, grantNoun } from '@/lib/tenant/causes';
+import { corpVoiceOf, type GivingProgram } from '@/lib/network/corporate';
+import type { TenantProfile } from '@/lib/tenant/profile';
 import { normalizeOrgName } from '@/lib/network/normalize';
 
 type Db = ReturnType<typeof createServerClient>;
@@ -42,13 +45,54 @@ export interface EvidencePack {
   score: { opportunity_score: number; evidence_confidence: string; subtotals: Record<string, number> };
   funding_to_cyc_identified: boolean;
   hash: string;
+  /** Whose lead this is, in words the explanation may use. Absent on packs built before tenants: CYC. */
+  voice?: PackVoice;
+}
+
+/**
+ * The organization a pack belongs to, as the explanation writer refers to it.
+ * JSON-safe (patterns travel as regex source) so a pack can be stored and
+ * re-validated later. CYC_PACK_VOICE is the wording the engine always used.
+ */
+export interface PackVoice {
+  name: string;
+  short: string;
+  possessive: string;
+  /** "Illinois": funding-summary geography ("12 of 20 in Illinois"). */
+  stateName: string;
+  localPattern: string;
+  programPattern: string;
+  populationPattern: string;
+  /** "youth" in "the program officer for youth grants". */
+  grantNoun: string;
+  /** Extra place names a bullet may mention without citing them (derived tenants only). */
+  extraNames: string[];
+}
+
+export const CYC_PACK_VOICE: PackVoice = {
+  name: 'Chicago Youth Centers', short: 'CYC', possessive: "CYC's", stateName: 'Illinois',
+  localPattern: CHICAGO_TERMS.source, programPattern: PROGRAM_TERMS.source, populationPattern: POPULATION_TERMS.source,
+  grantNoun: 'youth', extraNames: [],
+};
+
+export function packVoiceOf(t: TenantProfile): PackVoice {
+  if (t.preset === 'cyc') return CYC_PACK_VOICE;
+  return {
+    name: t.name, short: t.short, possessive: t.possessive, stateName: t.geo.stateName || t.geo.localLabel,
+    localPattern: t.geo.localTerms.source, programPattern: t.cause.programTerms.source, populationPattern: t.cause.populationTerms.source,
+    grantNoun: grantNoun(t.cause), extraNames: [t.geo.city, t.geo.stateName].filter(Boolean),
+  };
 }
 
 const SOURCE_LABEL: Record<string, string> = {
   irs_990_xml: 'IRS 990 filing', propublica: 'ProPublica', foundation_site: 'foundation website', corporate_site: 'company website',
   cyc_workbook: 'CYC records', linkedin_api: 'LinkedIn profile', public_bio: 'public bio', cyc_site: 'CYC board page', seed: 'CYC seed list (uncited)', manual: 'manual entry', instrumentl: 'Instrumentl', irs_bmf: 'IRS BMF',
 };
-export const sourceLabel = (t: string | null) => (t ? SOURCE_LABEL[t] ?? t : 'source not recorded');
+/** A source type in words; "CYC records" reads as the tenant's own records for anyone else. */
+export const sourceLabel = (t: string | null, short = 'CYC') => {
+  const label = t ? SOURCE_LABEL[t] ?? t : 'source not recorded';
+  return short === 'CYC' ? label : label.replace(/\bCYC\b/g, short);
+};
 
 const money = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
 /** "2001–2013", "2001–present", "from 2001", "until 2007", "undated". */
@@ -105,13 +149,17 @@ export async function buildEvidencePacks(db: Db, orgId: string, leadIds: string[
     }
   }
 
+  const T = ctx.tenant, S = T.short;
+  const voice = leadVoiceOf(T);
+  const corp = corpVoiceOf(T);   // reads a company's giving page against this tenant's area and cause (CYC: the stored Chicago / youth flags)
+  const srcLabel = (id: string | null) => sourceLabel(id, S);
   const packs = new Map<string, EvidencePack>();
   for (const l of leads) {
     const tId = targetOf(l); const t = tId ? ctx.targets.get(tId) : undefined;
     if (!t) continue;
     const trusteeId = l.lead_type === 'organization' ? (l.person_id as string | null) : null;
     const s = signalsFor(ctx, t, trusteeId);
-    const r = scoreLead(s);
+    const r = scoreLead(s, voice);
     const items: EvidenceItem[] = [];
     const push = (i: Omit<EvidenceItem, 'id'>) => { items.push({ id: `E${items.length + 1}`, ...i }); };
     const src = (id: string | null) => ({ source_type: id ? ctx.sourceTypes.get(id) ?? null : null, source_url: id ? sourceUrl.get(id) ?? null : null, source_id: id });
@@ -126,16 +174,16 @@ export async function buildEvidencePacks(db: Db, orgId: string, leadIds: string[
       const ev = (e.evidence ?? {}) as { summary?: string; tenures?: Array<{ person: string; org: string; start: number | null; end: number | null }>; school?: string; via_org?: string };
       let text = ev.summary ?? `${e.relationship_type.replace(/_/g, ' ')} link`;
       if (ev.tenures?.length) text += ` (${ev.tenures.map(x => `${x.person} ${span(x.start, x.end, false)}`).join('; ')})`;
-      text += ` — ${e.verification}${e.verification === 'inferred' ? ', not documented' : e.verification === 'probable' ? ', undated' : ' with dates'}, per ${sourceLabel(e.source_id ? ctx.sourceTypes.get(e.source_id) ?? null : null)}.`;
+      text += ` — ${e.verification}${e.verification === 'inferred' ? ', not documented' : e.verification === 'probable' ? ', undated' : ' with dates'}, per ${srcLabel(e.source_id ? ctx.sourceTypes.get(e.source_id) ?? null : null)}.`;
       push({ kind: 'relationship', text, verification: e.verification, ...src(e.source_id), ref: { table: 'network_relationships', id: e.id } });
     }
     for (const e of t.edges.filter(e => !e.source_person_id && ['existing_cyc_relationship', 'geographic_overlap'].includes(e.relationship_type))) {
       const ev = (e.evidence ?? {}) as { summary?: string };
-      push({ kind: 'relationship', text: `${ev.summary ?? (e.relationship_type === 'existing_cyc_relationship' ? `CYC's records list an existing relationship with ${t.org.name}` : `${t.org.name}'s service area covers CYC's neighbourhoods`)} — ${e.verification}, per ${sourceLabel(e.source_id ? ctx.sourceTypes.get(e.source_id) ?? null : null)}.`, verification: e.verification, ...src(e.source_id), ref: { table: 'network_relationships', id: e.id } });
+      push({ kind: 'relationship', text: `${ev.summary ?? (e.relationship_type === 'existing_cyc_relationship' ? `${T.possessive} records list an existing relationship with ${t.org.name}` : `${t.org.name}'s service area covers ${T.possessive} neighbourhoods`)} — ${e.verification}, per ${srcLabel(e.source_id ? ctx.sourceTypes.get(e.source_id) ?? null : null)}.`, verification: e.verification, ...src(e.source_id), ref: { table: 'network_relationships', id: e.id } });
     }
     if (!trusteeId) for (const tie of dedupeTies(t.ownTies)) {
       const who = ownRole.get(tie.personId);
-      push({ kind: 'tie', text: `CYC ${who?.role ? who.role.toLowerCase() === 'staff' ? 'staff member' : `board ${who.role.toLowerCase()}` : 'board member'} ${who?.name ?? 'a CYC person'} ${tie.current ? 'currently works' : 'previously worked'} at ${t.org.name}, per ${sourceLabel(tie.sourceId ? ctx.sourceTypes.get(tie.sourceId) ?? null : 'cyc_site')}.`, verification: tie.sourceId ? 'verified' : 'probable', ...src(tie.sourceId), ref: { table: 'network_employments', id: null } });
+      push({ kind: 'tie', text: `${S} ${who?.role ? who.role.toLowerCase() === 'staff' ? 'staff member' : `board ${who.role.toLowerCase()}` : 'board member'} ${who?.name ?? `a ${S} person`} ${tie.current ? 'currently works' : 'previously worked'} at ${t.org.name}, per ${srcLabel(tie.sourceId ? ctx.sourceTypes.get(tie.sourceId) ?? null : 'cyc_site')}.`, verification: tie.sourceId ? 'verified' : 'probable', ...src(tie.sourceId), ref: { table: 'network_employments', id: null } });
     }
     // Seats at the target: the trustee on a warm path, otherwise program staff first.
     const seats = (seatRows.get(t.org.id) ?? []).concat(t.foundationId ? seatRows.get(t.foundationId) ?? [] : []);
@@ -144,7 +192,7 @@ export async function buildEvidencePacks(db: Db, orgId: string, leadIds: string[
     for (const x of seatPick) {
       const p = tName.get(x.person_id);
       if (!p) continue;
-      push({ kind: 'seat', text: `${p.name} is ${x.title ?? 'on the board'} at ${t.org.name}, per ${sourceLabel(x.source_id ? ctx.sourceTypes.get(x.source_id) ?? null : null)}.`, verification: x.source_id ? 'verified' : 'probable', ...src(x.source_id), ref: { table: 'network_boards', id: x.id } });
+      push({ kind: 'seat', text: `${p.name} is ${x.title ?? 'on the board'} at ${t.org.name}, per ${srcLabel(x.source_id ? ctx.sourceTypes.get(x.source_id) ?? null : null)}.`, verification: x.source_id ? 'verified' : 'probable', ...src(x.source_id), ref: { table: 'network_boards', id: x.id } });
     }
 
     // ── Funding evidence ──
@@ -152,32 +200,32 @@ export async function buildEvidencePacks(db: Db, orgId: string, leadIds: string[
     const peerGrants = t.grants.filter(g => g.recipient_org_id && ctx.peerSim.has(g.recipient_org_id));
     if (peerGrants.length) {
       const years = peerGrants.map(g => g.fiscal_year).filter((y): y is number => typeof y === 'number');
-      const il = peerGrants.filter(g => (g.geography && CHICAGO_TERMS.test(g.geography)) || (g.purpose && /chicago/i.test(g.purpose))).length;
+      const il = peerGrants.filter(g => isLocalGrant(T, g)).length;
       const cited = peerGrants.filter(g => g.source_url || (g.source_id && ctx.sourceTypes.get(g.source_id) !== 'seed')).length;
-      const srcLabel = cited === peerGrants.length ? 'IRS 990 filings' : cited === 0 ? 'CYC seed list (uncited)' : 'IRS 990 filings and CYC seed list';
-      push({ kind: 'funding_summary', text: `In ${srcLabel} ${years.length ? `${Math.min(...years)}–${Math.max(...years)}` : ''}, ${t.org.name}${t.foundationId ? ' (including its foundation)' : ''} made ${peerGrants.length} grant${peerGrants.length === 1 ? '' : 's'} to ${f.peerRecipients} organization${f.peerRecipients === 1 ? '' : 's'} in CYC's peer set${f.medianAmount ? `, median ${money(f.medianAmount)}` : ''}${il ? `; ${il} of ${peerGrants.length} in Illinois` : ''}; ${f.programHits} with a stated purpose overlapping CYC programs and ${f.populationHits} naming youth, children or families.`, verification: cited === peerGrants.length ? 'verified' : cited ? 'probable' : 'inferred', source_type: cited ? 'irs_990_xml' : 'seed', source_url: null, source_id: null, ref: { table: 'grants_made', id: null } });
+      const fundingSrc = cited === peerGrants.length ? 'IRS 990 filings' : cited === 0 ? `${S} seed list (uncited)` : `IRS 990 filings and ${S} seed list`;
+      push({ kind: 'funding_summary', text: `In ${fundingSrc} ${years.length ? `${Math.min(...years)}–${Math.max(...years)}` : ''}, ${t.org.name}${t.foundationId ? ' (including its foundation)' : ''} made ${peerGrants.length} grant${peerGrants.length === 1 ? '' : 's'} to ${f.peerRecipients} organization${f.peerRecipients === 1 ? '' : 's'} in ${T.possessive} peer set${f.medianAmount ? `, median ${money(f.medianAmount)}` : ''}${il ? `; ${il} of ${peerGrants.length} in ${T.geo.stateName || T.geo.localLabel}` : ''}; ${f.programHits} with a stated purpose overlapping ${S} programs and ${f.populationHits} naming ${populationPhrase(T.cause)}.`, verification: cited === peerGrants.length ? 'verified' : cited ? 'probable' : 'inferred', source_type: cited ? 'irs_990_xml' : 'seed', source_url: null, source_id: null, ref: { table: 'grants_made', id: null } });
       const top = [...peerGrants].sort((a, b) => ((ctx.peerSim.get(b.recipient_org_id!) ?? 0) - (ctx.peerSim.get(a.recipient_org_id!) ?? 0)) || ((b.fiscal_year ?? 0) - (a.fiscal_year ?? 0)) || (Number(b.amount) - Number(a.amount))).slice(0, 6);
       for (const g of top) {
         const seed = !g.source_url && (!g.source_id || ctx.sourceTypes.get(g.source_id) === 'seed');
-        push({ kind: 'grant', text: `${t.org.name} granted ${g.amount ? money(Number(g.amount)) : 'an unstated amount'} to ${ctx.peerNames.get(g.recipient_org_id!) ?? 'a peer organization'}${g.fiscal_year ? ` in ${g.fiscal_year}` : ''}${g.purpose ? ` for "${g.purpose.slice(0, 140)}"` : ''}, per ${seed ? 'CYC seed list (uncited)' : 'IRS 990 filing'}.`, verification: seed ? 'inferred' : 'verified', source_type: seed ? 'seed' : (g.source_id ? ctx.sourceTypes.get(g.source_id) ?? 'irs_990_xml' : 'irs_990_xml'), source_url: g.source_url, source_id: g.source_id, ref: { table: 'grants_made', id: g.id } });
+        push({ kind: 'grant', text: `${t.org.name} granted ${g.amount ? money(Number(g.amount)) : 'an unstated amount'} to ${ctx.peerNames.get(g.recipient_org_id!) ?? 'a peer organization'}${g.fiscal_year ? ` in ${g.fiscal_year}` : ''}${g.purpose ? ` for "${g.purpose.slice(0, 140)}"` : ''}, per ${seed ? `${S} seed list (uncited)` : 'IRS 990 filing'}.`, verification: seed ? 'inferred' : 'verified', source_type: seed ? 'seed' : (g.source_id ? ctx.sourceTypes.get(g.source_id) ?? 'irs_990_xml' : 'irs_990_xml'), source_url: g.source_url, source_id: g.source_id, ref: { table: 'grants_made', id: g.id } });
       }
     }
     const cycGrants = ctx.cycOrgId ? t.grants.filter(g => g.recipient_org_id === ctx.cycOrgId) : [];
     if (cycGrants.length) {
       const latest = [...cycGrants].sort((a, b) => (b.fiscal_year ?? 0) - (a.fiscal_year ?? 0))[0];
-      push({ kind: 'cyc_funding', text: `${t.org.name} has funded CYC: ${cycGrants.length} grant${cycGrants.length === 1 ? '' : 's'} on record, most recently ${latest.amount ? money(Number(latest.amount)) : 'an unstated amount'}${latest.fiscal_year ? ` in ${latest.fiscal_year}` : ''}.`, verification: latest.source_url ? 'verified' : 'probable', source_type: latest.source_id ? ctx.sourceTypes.get(latest.source_id) ?? null : null, source_url: latest.source_url, source_id: latest.source_id, ref: { table: 'grants_made', id: latest.id } });
+      push({ kind: 'cyc_funding', text: `${t.org.name} has funded ${S}: ${cycGrants.length} grant${cycGrants.length === 1 ? '' : 's'} on record, most recently ${latest.amount ? money(Number(latest.amount)) : 'an unstated amount'}${latest.fiscal_year ? ` in ${latest.fiscal_year}` : ''}.`, verification: latest.source_url ? 'verified' : 'probable', source_type: latest.source_id ? ctx.sourceTypes.get(latest.source_id) ?? null : null, source_url: latest.source_url, source_id: latest.source_id, ref: { table: 'grants_made', id: latest.id } });
     } else {
-      push({ kind: 'cyc_funding', text: `${NO_CYC_FUNDING} (IRS filings in scope, CYC records.)`, verification: null, source_type: null, source_url: null, source_id: null, ref: { table: 'grants_made', id: null } });
+      push({ kind: 'cyc_funding', text: `${noFundingText(S)} (IRS filings in scope, ${S} records.)`, verification: null, source_type: null, source_url: null, source_id: null, ref: { table: 'grants_made', id: null } });
     }
     // Peer relevance of the recipients cited above.
     for (const rid of [...new Set(peerGrants.map(g => g.recipient_org_id as string))].sort((a, b) => (ctx.peerSim.get(b) ?? 0) - (ctx.peerSim.get(a) ?? 0)).slice(0, 3)) {
-      push({ kind: 'peer', text: `${ctx.peerNames.get(rid) ?? 'This organization'} is in CYC's peer set (similarity ${(ctx.peerSim.get(rid) ?? 0).toFixed(2)} on program, geography, population and size).`, verification: 'verified', source_type: 'irs_bmf', source_url: null, source_id: null, ref: { table: 'network_peer_orgs', id: rid } });
+      push({ kind: 'peer', text: `${ctx.peerNames.get(rid) ?? 'This organization'} is in ${T.possessive} peer set (similarity ${(ctx.peerSim.get(rid) ?? 0).toFixed(2)} on program, geography, population and size).`, verification: 'verified', source_type: 'irs_bmf', source_url: null, source_id: null, ref: { table: 'network_peer_orgs', id: rid } });
     }
 
     // ── Public program facts (company giving page) ──
     const phil = (t.org.metadata?.philanthropy ?? null) as { focus_areas?: string[]; chicago_named?: boolean; youth_named?: boolean; contact?: string | null; application_path?: string | null; leadership?: Array<{ name: string; title: string }>; source_url?: string; source_id?: string } | null;
     if (phil) {
-      const bits = [phil.focus_areas?.length ? `focus areas: ${phil.focus_areas.slice(0, 5).join(', ')}` : null, phil.chicago_named ? 'names Chicago / Illinois giving' : null, phil.youth_named ? 'names youth or education programs' : null, phil.application_path ? `application path: ${phil.application_path}` : null, phil.contact ? 'a public giving contact is listed' : null].filter(Boolean);
+      const bits = [phil.focus_areas?.length ? `focus areas: ${phil.focus_areas.slice(0, 5).join(', ')}` : null, corp.namesLocal(phil as unknown as GivingProgram) ? T.geo.namesLocalLabel : null, corp.namesPrograms(phil as unknown as GivingProgram) ? T.cause.namedProgramsLabel : null, phil.application_path ? `application path: ${phil.application_path}` : null, phil.contact ? 'a public giving contact is listed' : null].filter(Boolean);
       if (bits.length) push({ kind: 'program', text: `${t.org.name}'s public giving page states ${bits.join('; ')}.`, verification: 'verified', source_type: 'corporate_site', source_url: phil.source_url ?? t.org.website, source_id: phil.source_id ?? null, ref: { table: 'network_organizations', id: t.org.id } });
       for (const lead of (phil.leadership ?? []).slice(0, 2)) push({ kind: 'program', text: `${lead.name} is listed as ${lead.title} on ${t.org.name}'s giving page.`, verification: 'verified', source_type: 'corporate_site', source_url: phil.source_url ?? t.org.website, source_id: phil.source_id ?? null, ref: { table: 'network_organizations', id: t.org.id } });
     }
@@ -199,6 +247,7 @@ export async function buildEvidencePacks(db: Db, orgId: string, leadIds: string[
       trustee: trustee ? { id: trustee.id as string, name: trustee.name as string, title: (trustee.current_title as string | null) ?? null } : null,
       items, score: { opportunity_score: r.opportunity_score, evidence_confidence: r.evidence_confidence, subtotals: r.breakdown.subtotals },
       funding_to_cyc_identified: cycGrants.length > 0, hash,
+      voice: packVoiceOf(T),
     });
   }
   return packs;

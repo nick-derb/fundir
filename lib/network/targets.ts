@@ -13,6 +13,8 @@
 //   kept people (kind 'corporate_contact') ──enrich──▶ career + education
 //   ──▶ edges to CYC people (derive) ──▶ Corporate Giving Opportunity leads
 
+import { getTenantProfile } from '@/lib/tenant/resolve';
+import type { TenantProfile } from '@/lib/tenant/profile';
 import { createServerClient } from '@/lib/supabase';
 import { enrichProfile, searchEmployees, isLinkedInConfigured, CallBudget, type EmployeeHit } from '@/lib/network/linkedin';
 import { resolveCompanyMemo } from '@/lib/network/refresh';
@@ -71,7 +73,17 @@ const CHICAGO = /chicago|illinois|\bil\b|naperville|evanston|oak (park|brook)|sc
 
 export interface ScoredTargetHit { hit: EmployeeHit; score: number; tier: 'giving' | 'executive' | 'local' }
 
-export function scoreTargetHit(hit: EmployeeHit): ScoredTargetHit | null {
+/** The starter list a tenant is offered: Chicago-area brands for a Chicago-area organization, none elsewhere (they add their own). */
+export function starterFor(t: Pick<TenantProfile, 'geo'>): typeof CHICAGO_STARTER {
+  return t.geo.regionSlug === 'chicago-metro' ? CHICAGO_STARTER : [];
+}
+
+/** What counts as a local contact's location for this tenant: the Chicago suburbs list for Chicago-area organizations. */
+export function targetLocalTerms(t: Pick<TenantProfile, 'geo'>): RegExp {
+  return t.geo.regionSlug === 'chicago-metro' ? CHICAGO : t.geo.locationLooseTerms;
+}
+
+export function scoreTargetHit(hit: EmployeeHit, local: RegExp = CHICAGO): ScoredTargetHit | null {
   const t = `${hit.title ?? ''} ${hit.headline ?? ''}`;
   if (TITLE_NOISE.test(t) && !TITLE_GIVING.test(t)) return null;
   if (TITLE_HARD_NOISE.test(t)) return null;   // never worth a credit, whatever else the title says
@@ -81,7 +93,7 @@ export function scoreTargetHit(hit: EmployeeHit): ScoredTargetHit | null {
   if (TITLE_EXEC.test(t)) { score += tier ? 15 : 25; tier = tier ?? 'executive'; }
   if (TITLE_LOCAL.test(t)) { score += tier ? 5 : 20; tier = tier ?? 'local'; }
   if (!tier) return null;
-  if (CHICAGO.test(hit.location ?? '')) score += 20;
+  if (local.test(hit.location ?? '')) score += 20;
   if (/chief|president|\bvp\b|vice president|head of/i.test(t) && tier === 'giving') score += 10;
   return { hit, score: Math.min(100, score), tier };
 }
@@ -224,7 +236,7 @@ export async function removeTarget(db: Db, orgId: string, id: string): Promise<v
 
 export async function seedStarter(db: Db, orgId: string, createdBy: string | null): Promise<number> {
   let added = 0;
-  for (const s of CHICAGO_STARTER) {
+  for (const s of starterFor(await getTenantProfile(db, orgId))) {
     const r = await addTarget(db, orgId, { name: s.name, searchName: s.searchName ?? null, category: s.category, createdBy });
     if (r.added) added++;
   }
@@ -313,6 +325,7 @@ export async function runTargetStep(orgId: string, opts: { maxEnrich?: number; c
   const db = createServerClient();
   const budget = new CallBudget(opts.callCap ?? DEFAULT_CALL_CAP);
   const maxEnrich = opts.maxEnrich ?? 8;
+  const localTerms = targetLocalTerms(await getTenantProfile(db, orgId));
   const errors: string[] = [];
   const startedAt = Date.now();
   const STEP_BUDGET_MS = 220_000;
@@ -362,7 +375,7 @@ export async function runTargetStep(orgId: string, opts: { maxEnrich?: number; c
     try {
       // The company node first, so the LinkedIn id is memoized on it and employments resolve to it.
       const corp = await ensureOrganization(db, { name: next.name, type: 'corporation', confidence: 0.8 });
-      const match = await resolveCompanyMemo(db, next.searchName, budget);
+      const match = await resolveCompanyMemo(db, next.searchName, budget, (await getTenantProfile(db, orgId)).geo.locationTerms);
       if (!match) {
         await db.from('network_target_companies').update({ ...stamp, organization_id: corp.id, status: 'no_company', note: 'No matching LinkedIn company found', hits: 0, kept: 0, searches: [] }).eq('id', next.id);
         errors.push(`${next.name}: no matching LinkedIn company found`);
@@ -377,7 +390,7 @@ export async function runTargetStep(orgId: string, opts: { maxEnrich?: number; c
           catch (e) { errors.push(`${next.name} (${keyword}): ${e instanceof Error ? e.message : 'search failed'}`); if (/budget exhausted/i.test(String(e)) || isApiRefusal(e)) break; }
           let kept = 0;
           for (const h of hits) {
-            const s = scoreTargetHit(h);
+            const s = scoreTargetHit(h, localTerms);
             if (!s) continue;
             kept++;
             const cur = byUrl.get(h.url);

@@ -8,11 +8,11 @@
 
 import { createServerClient } from '@/lib/supabase';
 import { OWN_KINDS } from '@/lib/network/edges';
-import { NO_CYC_FUNDING } from '@/lib/network/scoring';
+import { noFundingText } from '@/lib/network/scoring';
+import { getTenantProfile } from '@/lib/tenant/resolve';
 
 type Db = ReturnType<typeof createServerClient>;
 export const GENERATOR = 'insights:v1';
-const CYC_EIN = '362344429';
 
 interface Grant { id: string; funder_org_id: string; recipient_org_id: string; fiscal_year: number | null; amount: number | null; source_id: string | null }
 
@@ -46,8 +46,11 @@ export interface InsightsReport { counts: Record<string, number>; written: numbe
 
 export async function generateInsights(db: Db, orgId: string): Promise<InsightsReport> {
   const asOf = new Date().getFullYear();
-  const { data: cyc } = await db.from('network_organizations').select('id').eq('ein', CYC_EIN).maybeSingle();
-  const cycId = (cyc?.id as string | undefined) ?? null;
+  // "Us": the tenant's own node, name and wording (CYC's for CYC).
+  const T = await getTenantProfile(db, orgId);
+  const S = T.short;
+  const NO_CYC_FUNDING = noFundingText(S);
+  const cycId = T.ownNodeId;
 
   const peers = await pageAll<{ organization_id: string; similarity: number }>((a, b) => db.from('network_peer_orgs').select('organization_id, similarity').eq('org_id', orgId).order('id').range(a, b));
   const peerSim = new Map(peers.map(p => [p.organization_id, Number(p.similarity)]));
@@ -100,7 +103,7 @@ export async function generateInsights(db: Db, orgId: string): Promise<InsightsR
     rows.push({
       insight_type: 'Funder Cluster',
       title: `Co-funders of ${nm(f)}'s peer grantees: ${listJoin(co.map(x => nm(x.id)))}`,
-      summary: `${listJoin(co.map(x => `${nm(x.id)} (${x.shared.length})`))} each fund at least three of the same organizations in CYC's peer set that ${nm(f)} funds — among them ${nameList(sharedPeers.map(nm), 4)} — per IRS filings. Funders that co-fund the same peers tend to share program priorities.${untapped.length ? ` ${sentence(`${NO_CYC_FUNDING.replace(/\.$/, '')} for ${untapped.length === members.length ? 'any of them' : listJoin(untapped.map(nm))}`)}` : ''}`,
+      summary: `${listJoin(co.map(x => `${nm(x.id)} (${x.shared.length})`))} each fund at least three of the same organizations in ${T.possessive} peer set that ${nm(f)} funds — among them ${nameList(sharedPeers.map(nm), 4)} — per IRS filings. Funders that co-fund the same peers tend to share program priorities.${untapped.length ? ` ${sentence(`${NO_CYC_FUNDING.replace(/\.$/, '')} for ${untapped.length === members.length ? 'any of them' : listJoin(untapped.map(nm))}`)}` : ''}`,
       path: [...members.map(m => ({ kind: 'org' as const, id: m, label: nm(m) })), ...sharedPeers.slice(0, 4).map(r => ({ kind: 'org' as const, id: r, label: nm(r) }))],
       score: Math.min(100, 30 + 6 * co.length + 4 * Math.min(sharedPeers.length, 8)), confidence: 'High',
       evidence: { generator: GENERATOR, grant_ids: ids.slice(0, 80), anchor: f, co_funders: co.map(x => ({ id: x.id, shared_peers: x.shared })), members }, lead_id: leadFor.get(f) ?? null,
@@ -119,8 +122,8 @@ export async function generateInsights(db: Db, orgId: string): Promise<InsightsR
     rows.push({
       insight_type: 'Repeated Peer Funder',
       title: `${nm(f)} funds ${nm(r)} year after year`,
-      summary: `${nm(f)} made ${x.length} grants to ${nm(r)} across ${years.join(', ')}${total ? ` (${money(total)} in total)` : ''}${repeats.length > 1 ? `, and repeats with ${repeats.length - 1} other CYC peer${repeats.length > 2 ? 's' : ''}` : ''}, per IRS filings. Multi-year support of a comparable organization signals a program priority rather than a one-off gift.${hedge(f)}`,
-      path: [{ kind: 'org', id: f, label: nm(f) }, { kind: 'org', id: r, label: nm(r) }, { kind: 'org', id: cycId, label: 'CYC' }],
+      summary: `${nm(f)} made ${x.length} grants to ${nm(r)} across ${years.join(', ')}${total ? ` (${money(total)} in total)` : ''}${repeats.length > 1 ? `, and repeats with ${repeats.length - 1} other ${S} peer${repeats.length > 2 ? 's' : ''}` : ''}, per IRS filings. Multi-year support of a comparable organization signals a program priority rather than a one-off gift.${hedge(f)}`,
+      path: [{ kind: 'org', id: f, label: nm(f) }, { kind: 'org', id: r, label: nm(r) }, { kind: 'org', id: cycId, label: S }],
       score: Math.min(100, 35 + 10 * Math.min(x.length, 4) + 5 * Math.min(repeats.length - 1, 4)), confidence: 'High',
       evidence: { generator: GENERATOR, grant_ids: repeats.flatMap(([, g]) => g.map(z => z.id)).slice(0, 60), recipient_id: r, years }, lead_id: leadFor.get(f) ?? null,
     });
@@ -134,8 +137,8 @@ export async function generateInsights(db: Db, orgId: string): Promise<InsightsR
     const recips = [...new Set(gs.map(g => g.recipient_org_id))];
     rows.push({
       insight_type: 'Emerging Funder',
-      title: `${nm(f)}: new to CYC's peer set in ${latestYear}`,
-      summary: `${nm(f)}'s first grants to organizations in CYC's peer set appear in the ${latestYear} filing year: ${gs.length} grants to ${nameList(recips.map(nm), 4)}, per IRS filings. New entrants are often still forming their portfolio.${hedge(f)}`,
+      title: `${nm(f)}: new to ${T.possessive} peer set in ${latestYear}`,
+      summary: `${nm(f)}'s first grants to organizations in ${T.possessive} peer set appear in the ${latestYear} filing year: ${gs.length} grants to ${nameList(recips.map(nm), 4)}, per IRS filings. New entrants are often still forming their portfolio.${hedge(f)}`,
       path: [{ kind: 'org', id: f, label: nm(f) }, ...recips.slice(0, 3).map(r => ({ kind: 'org' as const, id: r, label: nm(r) }))],
       score: Math.min(100, 35 + 6 * Math.min(recips.length, 5)), confidence: 'Medium',
       evidence: { generator: GENERATOR, grant_ids: gs.map(g => g.id).slice(0, 60), first_year: latestYear }, lead_id: leadFor.get(f) ?? null,
@@ -154,9 +157,9 @@ export async function generateInsights(db: Db, orgId: string): Promise<InsightsR
       const stillPeers = byFunder.get(f)?.filter(g => (g.fiscal_year ?? 0) > last) ?? [];
       rows.push({
         insight_type: 'Dormant Relationship',
-        title: `${nm(f)}: last CYC grant on record ${last}`,
-        summary: `${nm(f)} funded CYC ${gs.length === 1 ? 'once' : `${gs.length} times`}, most recently in ${last}; no later CYC grant appears in available data${stillPeers.length ? `, while it made ${stillPeers.length} grant${stillPeers.length === 1 ? '' : 's'} to CYC peers after ${last}` : ''}. A lapsed funder that still gives to comparable organizations is usually the easiest re-engagement.`,
-        path: [{ kind: 'org', id: f, label: nm(f) }, { kind: 'org', id: cycId, label: 'CYC' }],
+        title: `${nm(f)}: last ${S} grant on record ${last}`,
+        summary: `${nm(f)} funded ${S} ${gs.length === 1 ? 'once' : `${gs.length} times`}, most recently in ${last}; no later ${S} grant appears in available data${stillPeers.length ? `, while it made ${stillPeers.length} grant${stillPeers.length === 1 ? '' : 's'} to ${S} peers after ${last}` : ''}. A lapsed funder that still gives to comparable organizations is usually the easiest re-engagement.`,
+        path: [{ kind: 'org', id: f, label: nm(f) }, { kind: 'org', id: cycId, label: S }],
         score: Math.min(100, 40 + 10 * Math.min(stillPeers.length, 4)), confidence: gs.some(g => g.source_id) ? 'High' : 'Medium',
         evidence: { generator: GENERATOR, grant_ids: [...gs, ...stillPeers].map(g => g.id).slice(0, 60), last_year: last }, lead_id: leadFor.get(f) ?? null,
       });
@@ -193,9 +196,9 @@ export async function generateInsights(db: Db, orgId: string): Promise<InsightsR
     const list = [...m].sort((a, b) => b[1].length - a[1].length);
     rows.push({
       insight_type: 'Shared Board',
-      title: `${who?.name ?? 'A CYC person'} shares board service with trustees of ${m.size} funders`,
-      summary: `CYC ${who?.role ? who.role.toLowerCase() : 'board member'} ${who?.name ?? ''} sits on boards alongside trustees of ${list.slice(0, 4).map(([f, t]) => `${nm(f)} (${[...new Set(t.map(x => ownName.get(x.trustee)?.name).filter(Boolean))].slice(0, 2).join(', ')})`).join('; ')}${m.size > 4 ? ` and ${m.size - 4} more` : ''}, per documented board rosters. Shared board service is an introduction path; no personal relationship is asserted.`,
-      path: [{ kind: 'person', id: me, label: who?.name ?? 'CYC person' }, ...list.slice(0, 4).map(([f]) => ({ kind: 'org' as const, id: f, label: nm(f) }))],
+      title: `${who?.name ?? `A ${S} person`} shares board service with trustees of ${m.size} funders`,
+      summary: `${S} ${who?.role ? who.role.toLowerCase() : 'board member'} ${who?.name ?? ''} sits on boards alongside trustees of ${list.slice(0, 4).map(([f, t]) => `${nm(f)} (${[...new Set(t.map(x => ownName.get(x.trustee)?.name).filter(Boolean))].slice(0, 2).join(', ')})`).join('; ')}${m.size > 4 ? ` and ${m.size - 4} more` : ''}, per documented board rosters. Shared board service is an introduction path; no personal relationship is asserted.`,
+      path: [{ kind: 'person', id: me, label: who?.name ?? `${S} person` }, ...list.slice(0, 4).map(([f]) => ({ kind: 'org' as const, id: f, label: nm(f) }))],
       score: Math.min(100, 30 + 12 * Math.min(m.size, 5)), confidence: 'High',
       evidence: { generator: GENERATOR, edge_ids: list.flatMap(([, t]) => t.map(x => x.edge)).slice(0, 60), funders: list.map(([f]) => f) }, lead_id: leadFor.get(list[0][0]) ?? null,
     });

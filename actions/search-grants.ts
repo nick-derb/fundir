@@ -1,6 +1,7 @@
 'use server';
 
 import { createServerClient } from '@/lib/supabase';
+import { getAuthContext } from '@/lib/auth-context';
 
 export interface GrantSearchHit {
   id:         string;
@@ -13,6 +14,9 @@ export interface GrantSearchHit {
 
 export async function searchGrantsAction(query: string): Promise<GrantSearchHit[]> {
   if (!query || query.trim().length < 2) return [];
+  // The grant corpus is shared; scores and pipeline stages are each organization's own.
+  const ctx = await getAuthContext();
+  if (!ctx) return [];
 
   const supabase = createServerClient();
   const q = query.trim();
@@ -31,13 +35,14 @@ export async function searchGrantsAction(query: string): Promise<GrantSearchHit[
   // Step 2: look up match scores for those grants
   const { data: matches } = await supabase
     .from('match_results')
-    .select('grant_id, match_score, pipeline_stage')
+    .select('grant_id, composite_score, pipeline_stage')
+    .eq('org_id', ctx.orgId)
     .in('grant_id', grantIds)
-    .order('match_score', { ascending: false })
+    .order('composite_score', { ascending: false })
     .limit(8);
 
   const scoreMap = new Map(
-    (matches || []).map(m => [m.grant_id, { score: m.match_score, stage: m.pipeline_stage }])
+    (matches || []).map(m => [m.grant_id, { score: Number(m.composite_score), stage: m.pipeline_stage }])
   );
 
   // Merge and return only grants with match data
