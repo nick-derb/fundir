@@ -76,6 +76,30 @@ let lastShell: ShellProps | null = null;
 const shellListeners = new Set<() => void>();
 const subscribeShell = (cb: () => void) => { shellListeners.add(cb); return () => { shellListeners.delete(cb); }; };
 
+/**
+ * A sidebar link that starts loading its whole page once the pointer rests on
+ * it (or a finger touches it, or it takes keyboard focus), so the page is
+ * often ready by the time the click lands and opens without a loading state.
+ * Until then it prefetches only the page's loading state, as every link does.
+ * A pass shorter than INTENT_MS doesn't count, so sweeping down the sidebar
+ * doesn't render every page on the way. A page loaded this way is used for at
+ * most 30 seconds (experimental.staleTimes.static in next.config.ts); after
+ * that a click loads it fresh.
+ */
+const INTENT_MS = 80;
+function IntentLink({ current, ...props }: React.ComponentProps<typeof Link> & { current?: boolean }) {
+  const [warm, setWarm] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancel = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null; } };
+  const arm = () => { if (!warm && !current && !timer.current) timer.current = setTimeout(() => { timer.current = null; setWarm(true); }, INTENT_MS); };
+  useEffect(() => cancel, []);
+  return (
+    <Link {...props} prefetch={warm ? true : null}
+      onMouseEnter={arm} onMouseLeave={cancel} onFocus={arm} onBlur={cancel}
+      onTouchStart={() => { cancel(); if (!current) setWarm(true); }} />
+  );
+}
+
 interface AppShellProps {
   children: React.ReactNode;
   orgName?: string;
@@ -353,11 +377,11 @@ export function AppShell({
                 {items.map(({ href, label, icon: Icon }) => {
                   const active = isActive(href);
                   return (
-                    <Link key={href} href={href} title={collapsed ? label : undefined} aria-current={active ? 'page' : undefined}
+                    <IntentLink key={href} href={href} current={active} title={collapsed ? label : undefined} aria-current={active ? 'page' : undefined}
                       className={`shell-nav-item flex items-center gap-2.5 py-[7px] text-[13px] mb-0.5 ${collapsed ? 'pl-3 pr-2 md:justify-center md:px-0' : 'pl-3 pr-2'} ${active ? 'shell-nav-active' : ''}`}>
                       <Icon className="shell-nav-icon w-4 h-4 flex-shrink-0" />
                       <span className={collapsed ? 'md:hidden' : ''}>{label}</span>
-                    </Link>
+                    </IntentLink>
                   );
                 })}
               </div>

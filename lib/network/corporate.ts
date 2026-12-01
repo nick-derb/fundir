@@ -300,6 +300,8 @@ export async function computeCorporateLeads(db: Db, orgId: string, corporations:
   return { corporations: corporations.length, withPeople, withFoundation, leads, insights, top: top.slice(0, 15) };
 }
 
+const chunkIds = (ids: string[], n: number): string[][] => { const o: string[][] = []; for (let i = 0; i < ids.length; i += n) o.push(ids.slice(i, i + n)); return o; };
+
 /**
  * Target-scan contacts at these companies, each with the CYC person they share
  * history with (derived person↔person edges). Bridged contacts come first.
@@ -308,12 +310,16 @@ export async function loadCorpContacts(db: Db, orgId: string, orgIds: string[]):
   const out = new Map<string, CorpContact[]>();
   if (!orgIds.length) return out;
   const rows: Array<{ id: string; name: string; current_title: string | null; organization_id: string }> = [];
-  for (let i = 0; i < orgIds.length; i += 300) {
-    const { data } = await db.from('network_people').select('id, name, current_title, organization_id').eq('org_id', orgId).eq('kind', 'corporate_contact').in('organization_id', orgIds.slice(i, i + 300));
+  // The contacts and the tenant's own people don't depend on each other: read them together.
+  // (.then() starts the request now; a query builder on its own waits until awaited.)
+  const ownP = db.from('network_people').select('id, name').eq('org_id', orgId).in('kind', [...OWN_KINDS]).then(r => r);
+  const pages = await Promise.all(chunkIds(orgIds, 300).map(c =>
+    db.from('network_people').select('id, name, current_title, organization_id').eq('org_id', orgId).eq('kind', 'corporate_contact').in('organization_id', c)));
+  for (const { data } of pages) {
     for (const r of data ?? []) rows.push({ id: r.id as string, name: r.name as string, current_title: (r.current_title as string | null) ?? null, organization_id: r.organization_id as string });
   }
   if (!rows.length) return out;
-  const { data: own } = await db.from('network_people').select('id, name').eq('org_id', orgId).in('kind', [...OWN_KINDS]);
+  const { data: own } = await ownP;
   const ownName = new Map((own ?? []).map(p => [p.id as string, p.name as string]));
   const pathTo = new Map<string, string>();
   const cIds = rows.map(r => r.id);
