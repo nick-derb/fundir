@@ -39,7 +39,7 @@ export async function POST() {
         documents = await reconcileDocuments(
           ctx.orgId, token,
           hub.documents.map(d => ({ id: d.id, name: d.name })),
-          { base },
+          { base, listingComplete: hub.documentsComplete },
         );
       } catch (e) {
         console.error('doc reconcile failed', e instanceof Error ? e.message : e);

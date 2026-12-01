@@ -33,7 +33,7 @@ async function run(req: NextRequest) {
       if (!org || !token) { out[code] = 'not connected'; continue; }
       const hub = await getHubState(token, code);
       const { base } = await resolveDrive(token, code);
-      out[code] = await reconcileDocuments(org.id as string, token, hub.documents.map(d => ({ id: d.id, name: d.name })), { maxDocs: 6, deadlineMs: Math.max(30_000, 230_000 - (Date.now() - started)), base });
+      out[code] = await reconcileDocuments(org.id as string, token, hub.documents.map(d => ({ id: d.id, name: d.name })), { maxDocs: 6, deadlineMs: Math.max(30_000, 230_000 - (Date.now() - started)), base, listingComplete: hub.documentsComplete });
     } catch (e) { out[code] = `failed: ${e instanceof Error ? e.message : e}`; }
   }
   return NextResponse.json({ ok: true, orgs: out });

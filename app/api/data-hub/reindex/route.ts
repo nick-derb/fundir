@@ -32,7 +32,7 @@ export async function POST(req: NextRequest) {
   try {
     const hub = await getHubState(token, orgCode);
     const { base } = await resolveDrive(token, orgCode);
-    const result = await reconcileDocuments(orgId, token, hub.documents.map(d => ({ id: d.id, name: d.name })), { maxDocs: 8, deadlineMs: 230_000, base });
+    const result = await reconcileDocuments(orgId, token, hub.documents.map(d => ({ id: d.id, name: d.name })), { maxDocs: 8, deadlineMs: 230_000, base, listingComplete: hub.documentsComplete });
     return NextResponse.json({ ok: true, ...result });
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : 'Reindex failed' }, { status: 500 });

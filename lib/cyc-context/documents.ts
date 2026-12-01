@@ -12,10 +12,15 @@
 
 import Anthropic from '@anthropic-ai/sdk';
 import { createServerClient } from '@/lib/supabase';
+import { staleDocIds } from '@/lib/data-hub-search';
+import { listIndexedDocuments } from '@/lib/cyc-context/index-read';
+
+export { listIndexedDocuments };
 import { generateEmbedding } from '@/lib/embeddings';
 import { extractContent, downloadFileBase64, DEFAULT_DRIVE, type GraphFile } from '@/lib/microsoft-graph';
 
-export const DOCUMENT_KIND = 'document';
+import { DOCUMENT_KIND } from '@/lib/cyc-context/index-read';
+export { DOCUMENT_KIND };
 const CHUNK_SIZE = 1400;
 // A single upload shouldn't be able to spend unbounded embedding calls; cap the
 // number of chunks we index per document (≈ 90k chars of a very large file).
@@ -146,25 +151,21 @@ export async function reconcileDocuments(
   orgId: string,
   token: string,
   liveDocs: Array<{ id: string; name: string }>,
-  opts: { maxDocs?: number; deadlineMs?: number; base?: string } = {},
+  opts: { maxDocs?: number; deadlineMs?: number; base?: string; listingComplete?: boolean } = {},
 ): Promise<{ indexed: number; removed: number; remaining: number; unreadable: string[] }> {
   const base = opts.base ?? DEFAULT_DRIVE;
   const maxDocs = opts.maxDocs ?? 8;
   const deadline = Date.now() + (opts.deadlineMs ?? 240_000);
-  const db = createServerClient();
-  const { data: existing } = await db
-    .from('cyc_context_chunks')
-    .select('source_doc_id')
-    .eq('org_id', orgId)
-    .eq('kind', DOCUMENT_KIND);
-
+  const { docIds: indexedIds } = await listIndexedDocuments(orgId);
   const liveIds = new Set(liveDocs.map(d => d.id));
-  const indexedIds = new Set((existing ?? []).map(r => r.source_doc_id as string).filter(Boolean));
 
-  // Remove chunks for documents deleted from the folder.
+  // Remove chunks for documents deleted from the folder, but only when the
+  // caller's listing is known complete. A partial listing (a capped page, a
+  // sub-folder that failed to load) used to read as "deleted" and silently
+  // dropped older documents from the index every night.
   let removed = 0;
-  for (const id of indexedIds) {
-    if (!liveIds.has(id)) { await removeDocumentChunks(orgId, id); removed++; }
+  for (const id of staleDocIds(indexedIds, liveIds, opts.listingComplete === true)) {
+    await removeDocumentChunks(orgId, id); removed++;
   }
   // Index documents not yet in the store, newest first, within the budget.
   const todo = liveDocs.filter(d => !indexedIds.has(d.id) && isIndexableDoc(d.name));

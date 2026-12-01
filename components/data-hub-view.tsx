@@ -18,10 +18,11 @@ import { PastFundersCard } from '@/components/past-funders-card';
 import { GrantReportCard } from '@/components/grant-report-card';
 import { BoardRosterCard } from '@/components/board-roster-card';
 import { BoardSurveyCard } from '@/components/board-survey-card';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { queryTerms, scoreName, highlightRuns } from '@/lib/data-hub-search';
 import {
   Search, SlidersHorizontal, Upload, UploadCloud, X, MoreVertical, FileText,
-  Table2, Landmark, Users, BarChart3, AlertCircle, Loader2, Check, Plus, ExternalLink,
+  Table2, Landmark, Users, BarChart3, AlertCircle, Loader2, Check, Plus, ExternalLink, Sparkles,
 } from 'lucide-react';
 
 const SERIF = 'var(--font-display)';
@@ -40,6 +41,33 @@ interface QueueItem {
   id: string; name: string; pct: number; stage: string;
   signals: string[]; failed?: boolean;
 }
+
+/** One document the search found inside, as /api/data-hub/search returns it. */
+export interface DocSearchHit {
+  docId: string; docName: string; score: number; passages: number; allTerms: boolean;
+  snippets: Array<{ chunkIx: number | null; snippet: string }>;
+}
+export interface DocSearchResponse { documents: DocSearchHit[]; unavailable?: boolean; error?: string }
+type CollectionKey = 'outcome' | 'financial' | 'narrative' | 'board';
+
+/**
+ * Lets /lab render the Data Hub on specimen data without Microsoft 365 or the
+ * database. Production never passes it, so the page talks to the real routes.
+ */
+export interface DataHubDemo {
+  state: Record<string, unknown>;
+  search: (q: string, mode: 'words' | 'meaning') => Promise<DocSearchResponse>;
+}
+
+async function searchInside(q: string, mode: 'words' | 'meaning', signal: AbortSignal, demo?: DataHubDemo): Promise<DocSearchResponse> {
+  if (demo) return demo.search(q, mode);
+  const res = await fetch(`/api/data-hub/search?q=${encodeURIComponent(q)}${mode === 'meaning' ? '&mode=meaning' : ''}`, { signal });
+  const body = await res.json().catch(() => ({})) as DocSearchResponse;
+  if (!res.ok) throw new Error(body.error || 'Search is unavailable right now');
+  return body;
+}
+
+const PAGE_SIZE = 25;
 
 const METRICS = [
   'Enrollment', 'Average daily attendance %', 'Youth served',
@@ -109,7 +137,7 @@ function currentMonth() {
   return `${d.toLocaleString('en-US', { month: 'long' })} ${d.getFullYear()}`;
 }
 
-export function DataHubView({ orgName, userEmail }: { orgName: string; userEmail: string }) {
+export function DataHubView({ orgName, userEmail, demo }: { orgName: string; userEmail: string; demo?: DataHubDemo }) {
   const [docs, setDocs]           = useState<HubDoc[]>([]);
   const [rows, setRows]           = useState<HubRow[]>([]);
   const [indexedIds, setIndexed]  = useState<Set<string>>(new Set());
@@ -121,6 +149,70 @@ export function DataHubView({ orgName, userEmail }: { orgName: string; userEmail
   const [loading, setLoading]     = useState(true);
   const [error, setError]         = useState('');
   const [query, setQuery]         = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
+  // Filters apply to search results and to the documents table alike.
+  const [colFilter, setColFilter] = useState<CollectionKey | null>(null);
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const filterRef = useRef<HTMLDivElement>(null);
+  const [shown, setShown]         = useState(PAGE_SIZE);
+  const [allNames, setAllNames]   = useState(false);
+  const [allInside, setAllInside] = useState(false);
+
+  // Search inside the documents. Results are kept with the query they answer,
+  // so "still searching" is derived (key differs) rather than set by hand, and a
+  // slow answer to an old query can never overwrite a newer one.
+  const terms = useMemo(() => queryTerms(query), [query]);
+  const termsKey = terms.join(' ');
+  const [inside, setInside]   = useState<{ key: string; docs: DocSearchHit[]; error?: string } | null>(null);
+  const [related, setRelated] = useState<{ key: string; docs: DocSearchHit[] } | null>(null);
+  useEffect(() => {
+    if (!termsKey) return;
+    const ctrl = new AbortController();
+    const q = query;
+    const t = setTimeout(async () => {
+      try {
+        const words = await searchInside(q, 'words', ctrl.signal, demo);
+        if (ctrl.signal.aborted) return;
+        setInside({ key: termsKey, docs: words.documents ?? [] });
+        // When few documents hold every word, also look for passages on the same topic.
+        if ((words.documents ?? []).filter(d => d.allTerms).length < 3 && q.trim().length >= 3) {
+          const meaning = await searchInside(q, 'meaning', ctrl.signal, demo).catch(() => ({ documents: [] as DocSearchHit[] }));
+          if (ctrl.signal.aborted) return;
+          const seen = new Set((words.documents ?? []).map(d => d.docId));
+          setRelated({ key: termsKey, docs: (meaning.documents ?? []).filter(d => !seen.has(d.docId)) });
+        } else {
+          setRelated({ key: termsKey, docs: [] });
+        }
+      } catch (e) {
+        if (ctrl.signal.aborted) return;
+        setInside({ key: termsKey, docs: [], error: e instanceof Error ? e.message : 'Search is unavailable right now' });
+        setRelated({ key: termsKey, docs: [] });
+      }
+    }, 280);
+    return () => { clearTimeout(t); ctrl.abort(); };
+    // `query` is read through termsKey: re-running on spacing or punctuation alone would just repeat the search.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [termsKey, demo]);
+
+  // "/" jumps to the search box from anywhere on the page; Escape clears it.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      const el = e.target as HTMLElement;
+      const typing = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable;
+      if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey) { e.preventDefault(); searchRef.current?.focus(); }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Close the filter menu on an outside click.
+  useEffect(() => {
+    if (!filterOpen) return;
+    function onDown(e: MouseEvent) { if (filterRef.current && !filterRef.current.contains(e.target as Node)) setFilterOpen(false); }
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [filterOpen]);
 
   const [queue, setQueue]         = useState<QueueItem[]>([]);
   const [reading, setReading]     = useState<null | { done: number; left: number | null }>(null);
@@ -130,7 +222,7 @@ export function DataHubView({ orgName, userEmail }: { orgName: string; userEmail
 
   const load = useCallback(async () => {
     try {
-      const res = await fetch('/api/data-hub/state').then(r => r.json());
+      const res = demo ? demo.state as Record<string, never> : await fetch('/api/data-hub/state').then(r => r.json());
       if (res.error) throw new Error(res.error);
       setConnected(!!res.connected);
       setDocs(res.documents ?? []);
@@ -145,7 +237,7 @@ export function DataHubView({ orgName, userEmail }: { orgName: string; userEmail
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [demo]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -194,9 +286,33 @@ export function DataHubView({ orgName, userEmail }: { orgName: string; userEmail
     }
   }
 
-  const visible = query.trim()
-    ? docs.filter(d => d.name.toLowerCase().includes(query.trim().toLowerCase()))
-    : docs;
+  const passesFilters = (d: HubDoc) =>
+    (!colFilter || collectionOf(d) === colFilter) && (!unreadOnly || !indexedIds.has(d.id));
+  const tableDocs = docs.filter(passesFilters);
+  const visible = tableDocs.slice(0, shown);
+  const docById = new Map(docs.map(d => [d.id, d] as const));
+
+  const searching = termsKey.length > 0;
+  const nameHits = searching
+    ? docs
+        .map(d => ({ d, s: scoreName({ name: d.name, folder: d.folder, collection: COLLECTIONS.find(c => c.key === collectionOf(d))!.label }, terms, query) }))
+        .filter(x => x.s > 0 && passesFilters(x.d))
+        .sort((a, b) => b.s - a.s || (b.d.modified ?? '').localeCompare(a.d.modified ?? ''))
+        .map(x => x.d)
+    : [];
+  const insideLoading = searching && inside?.key !== termsKey;
+  const insideError = !insideLoading && inside?.key === termsKey ? inside.error : undefined;
+  // A hit for a document that is no longer in the folder (deleted since it was
+  // read) is dropped; one filtered out by the collection filter is too.
+  const insideHits = !insideLoading && inside?.key === termsKey
+    ? inside.docs.filter(h => { const d = docById.get(h.docId); return !d || passesFilters(d); }).filter(h => docById.has(h.docId) || docs.length === 0)
+    : [];
+  const relatedLoading = searching && !insideLoading && !insideError && inside!.docs.filter(d => d.allTerms).length < 3 && query.trim().length >= 3 && related?.key !== termsKey;
+  const relatedHits = !relatedLoading && related?.key === termsKey
+    ? related.docs.filter(h => { const d = docById.get(h.docId); return !!d && passesFilters(d); })
+    : [];
+  const filterCount = (colFilter ? 1 : 0) + (unreadOnly ? 1 : 0);
+  const clearSearch = () => { setQuery(''); setAllNames(false); setAllInside(false); };
 
   const counts = COLLECTIONS.map(c => {
     const mine = docs.filter(d => collectionOf(d) === c.key);
@@ -295,19 +411,70 @@ export function DataHubView({ orgName, userEmail }: { orgName: string; userEmail
 
         {/* ── Toolbar ── */}
         <div className="flex items-center gap-2.5 mb-5 flex-wrap">
-          <label className="flex-1 min-w-0 max-w-[460px] flex items-center gap-2.5 bg-surface border border-hairline rounded-md px-3 h-[38px]">
-            <Search className="w-3.5 h-3.5 text-tertiary flex-none" />
+          <label className="flex-1 min-w-[min(100%,300px)] max-w-[520px] flex items-center gap-2.5 bg-surface border border-hairline rounded-md px-3 h-[38px] focus-within:border-[var(--accent)] transition-colors">
+            {insideLoading || relatedLoading
+              ? <Loader2 className="w-3.5 h-3.5 text-tertiary flex-none animate-spin" aria-hidden />
+              : <Search className="w-3.5 h-3.5 text-tertiary flex-none" aria-hidden />}
             <input
+              ref={searchRef}
+              id="dh-search"
+              type="search"
               value={query}
-              onChange={e => setQuery(e.target.value)}
-              placeholder="Search documents…"
-              className="flex-1 min-w-0 border-none bg-transparent outline-none text-[13px] text-primary h-full"
+              onChange={e => { setQuery(e.target.value); setAllNames(false); setAllInside(false); }}
+              onKeyDown={e => { if (e.key === 'Escape') { clearSearch(); (e.target as HTMLInputElement).blur(); } }}
+              placeholder="Search names and contents"
+              aria-label="Search documents by name or content"
+              aria-controls="dh-results"
+              autoComplete="off"
+              className="flex-1 min-w-0 border-none bg-transparent text-[13px] text-primary h-full [&::-webkit-search-cancel-button]:hidden"
+              // The box's border carries the focus state; a second ring inside it is noise.
+              style={{ outline: 'none' }}
             />
+            {query
+              ? <button type="button" onClick={() => { clearSearch(); searchRef.current?.focus(); }} aria-label="Clear search" className="text-tertiary hover:text-primary flex-none"><X className="w-3.5 h-3.5" /></button>
+              : <kbd className="font-mono text-[10.5px] text-tertiary border border-hairline rounded-xs px-1.5 leading-[18px] flex-none" title="Press / to search">/</kbd>}
           </label>
-          <button className="inline-flex items-center gap-2 h-[38px] px-3.5 rounded-md border border-hairline bg-surface text-secondary text-[12.5px] hover:bg-elevated transition-colors">
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            Filter
-          </button>
+          <div ref={filterRef} className="relative">
+            <button type="button" onClick={() => setFilterOpen(o => !o)} aria-expanded={filterOpen} aria-haspopup="true"
+              className={`inline-flex items-center gap-2 h-[38px] px-3.5 rounded-md border text-[12.5px] transition-colors ${filterCount ? 'border-[var(--accent)] text-accent bg-[var(--accent-tint)]' : 'border-hairline bg-surface text-secondary hover:bg-elevated'}`}>
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              Filter{filterCount ? ` · ${filterCount}` : ''}
+            </button>
+            {filterOpen && (
+              <div role="menu" className="absolute left-0 top-[42px] z-30 w-[260px] bg-surface border border-hairline rounded-md p-1.5" style={{ boxShadow: 'var(--shadow-overlay)', animation: 'fd-fade .15s ease' }}>
+                <p className="fd-eyebrow text-tertiary px-2 pt-1.5 pb-1">Collection</p>
+                {[{ key: null as CollectionKey | null, label: 'All collections' }, ...COLLECTIONS.map(c => ({ key: c.key as CollectionKey | null, label: c.label }))].map(o => (
+                  <button key={o.label} type="button" role="menuitemradio" aria-checked={colFilter === o.key}
+                    onClick={() => { setColFilter(o.key); setShown(PAGE_SIZE); }}
+                    className="w-full flex items-center gap-2 px-2 py-1.5 rounded-sm text-left text-[12.5px] text-primary hover:bg-elevated">
+                    <span className="flex-1">{o.label}</span>
+                    {colFilter === o.key && <Check className="w-3.5 h-3.5 text-accent" />}
+                  </button>
+                ))}
+                <div className="h-px bg-[var(--border-hairline)] my-1.5" />
+                <button type="button" role="menuitemcheckbox" aria-checked={unreadOnly}
+                  onClick={() => { setUnreadOnly(u => !u); setShown(PAGE_SIZE); }}
+                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-sm text-left text-[12.5px] text-primary hover:bg-elevated">
+                  <span className="flex-1">Only documents Fundir hasn’t read</span>
+                  {unreadOnly && <Check className="w-3.5 h-3.5 text-accent" />}
+                </button>
+                {filterCount > 0 && (
+                  <button type="button" onClick={() => { setColFilter(null); setUnreadOnly(false); setFilterOpen(false); }}
+                    className="w-full px-2 py-1.5 mt-1 rounded-sm text-left text-[12px] text-accent hover:bg-elevated">Clear filters</button>
+                )}
+              </div>
+            )}
+          </div>
+          {colFilter && (
+            <button type="button" onClick={() => setColFilter(null)} className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-hairline bg-surface text-[12px] text-secondary hover:text-primary">
+              {COLLECTIONS.find(c => c.key === colFilter)!.label}<X className="w-3 h-3" aria-label="Remove filter" />
+            </button>
+          )}
+          {unreadOnly && (
+            <button type="button" onClick={() => setUnreadOnly(false)} className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-hairline bg-surface text-[12px] text-secondary hover:text-primary">
+              Not read yet<X className="w-3 h-3" aria-label="Remove filter" />
+            </button>
+          )}
           <span className="flex-1" />
           <span className="fd-eyebrow text-tertiary whitespace-nowrap">Shared with everyone at {orgName}</span>
           {location && (
@@ -330,6 +497,90 @@ export function DataHubView({ orgName, userEmail }: { orgName: string; userEmail
           <div className="mb-5 px-4 py-3 rounded-md border border-hairline bg-surface text-[12.5px] text-critical">{error}</div>
         )}
 
+        {/* ── Search results: shown right under the box, not down the page ── */}
+        {searching && (
+          <section id="dh-results" aria-live="polite" aria-label={`Search results for ${query}`}
+            className="mb-5 bg-surface border border-hairline rounded-md overflow-hidden" style={{ animation: 'fd-fade .2s ease' }}>
+            <div className="flex items-center gap-3 px-5 py-3.5 border-b border-hairline flex-wrap">
+              <h2 className="text-[15px] font-semibold text-primary min-w-0 truncate">Results for “{query.trim()}”</h2>
+              <span className="font-mono text-[11px] text-tertiary tabular-nums whitespace-nowrap">
+                {nameHits.length} by name{insideLoading ? ' · searching inside…' : ` · ${insideHits.length} inside`}
+              </span>
+              <span className="flex-1" />
+              <button type="button" onClick={clearSearch} className="fd-eyebrow text-accent whitespace-nowrap">Clear search</button>
+            </div>
+
+            {loading ? (
+              <p className="px-5 py-6 text-[12.5px] text-tertiary"><Loader2 className="w-4 h-4 animate-spin inline mr-2" />Loading documents…</p>
+            ) : (
+              <>
+                {/* File names */}
+                <ResultGroup title="File names" count={nameHits.length}>
+                  {nameHits.length === 0
+                    ? <p className="px-5 pb-3 text-[12.5px] text-tertiary">No file names contain every word.</p>
+                    : (allNames ? nameHits : nameHits.slice(0, 6)).map(d => (
+                        <DocRow key={d.id} d={d} terms={terms} indexed={indexedIds.has(d.id)} />
+                      ))}
+                  {nameHits.length > 6 && (
+                    <button type="button" onClick={() => setAllNames(v => !v)} className="mx-5 mb-3 fd-eyebrow text-accent">
+                      {allNames ? 'Show fewer' : `Show all ${nameHits.length}`}
+                    </button>
+                  )}
+                </ResultGroup>
+
+                {/* Inside documents */}
+                <ResultGroup title="Inside documents" count={insideLoading ? null : insideHits.length}>
+                  {insideLoading && <p className="px-5 pb-3 text-[12.5px] text-tertiary"><Loader2 className="w-3.5 h-3.5 animate-spin inline mr-2" />Searching the text Fundir has read…</p>}
+                  {insideError && <p className="px-5 pb-3 text-[12.5px] text-critical">{insideError}. File-name results above still work.</p>}
+                  {!insideLoading && !insideError && insideHits.length === 0 && (
+                    <p className="px-5 pb-3 text-[12.5px] text-tertiary">No passage contains these words.</p>
+                  )}
+                  {(allInside ? insideHits : insideHits.slice(0, 6)).map(h => (
+                    <InsideRow key={h.docId} h={h} d={docById.get(h.docId)} terms={terms} />
+                  ))}
+                  {insideHits.length > 6 && (
+                    <button type="button" onClick={() => setAllInside(v => !v)} className="mx-5 mb-3 fd-eyebrow text-accent">
+                      {allInside ? 'Show fewer' : `Show all ${insideHits.length}`}
+                    </button>
+                  )}
+                </ResultGroup>
+
+                {/* Related by meaning, only when the exact words found little */}
+                {(relatedLoading || relatedHits.length > 0) && (
+                  <ResultGroup title="Related passages" count={relatedLoading ? null : relatedHits.length}
+                    note="About the same topic, without your exact words">
+                    {relatedLoading && <p className="px-5 pb-3 text-[12.5px] text-tertiary"><Loader2 className="w-3.5 h-3.5 animate-spin inline mr-2" />Looking for passages on the same topic…</p>}
+                    {relatedHits.map(h => <InsideRow key={h.docId} h={h} d={docById.get(h.docId)} terms={terms} related />)}
+                  </ResultGroup>
+                )}
+
+                {/* Nothing anywhere */}
+                {!insideLoading && !relatedLoading && nameHits.length === 0 && insideHits.length === 0 && relatedHits.length === 0 && !insideError && (
+                  <div className="px-5 pb-4 text-[12.5px] text-secondary">
+                    Nothing matches “{query.trim()}”{filterCount ? ' with the current filters' : ''}. Try fewer words or a shorter word: <i className="not-italic font-mono">attend</i> also finds <i className="not-italic font-mono">attendance</i>.
+                    {filterCount > 0 && <> <button type="button" onClick={() => { setColFilter(null); setUnreadOnly(false); }} className="text-accent">Clear filters</button></>}
+                  </div>
+                )}
+
+                {/* Coverage: content search only reaches documents Fundir has read */}
+                {notIndexed > 0 && (
+                  <div className="flex items-center gap-3 px-5 py-3 border-t border-hairline bg-page flex-wrap">
+                    <AlertCircle className="w-3.5 h-3.5 flex-none" style={{ color: '#9C7A2A' }} />
+                    <span className="text-[12.5px] text-secondary flex-1 min-w-[220px]">
+                      {notIndexed} document{notIndexed === 1 ? '' : 's'} {notIndexed === 1 ? 'hasn’t' : 'haven’t'} been read yet, so {notIndexed === 1 ? 'its' : 'their'} contents can’t be searched. Names still can.
+                    </span>
+                    <button type="button" onClick={readUnread} disabled={reading !== null}
+                      className="inline-flex items-center gap-2 h-7 px-3 rounded-md border border-hairline bg-surface text-[12px] text-primary hover:bg-elevated disabled:opacity-60">
+                      {reading ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
+                      {reading ? `Reading… ${reading.done} done` : `Read ${notIndexed === 1 ? 'it' : 'them'} now`}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        )}
+
         <div data-hub-cols className="grid gap-5 items-start" style={{ gridTemplateColumns: 'minmax(0,1fr) 344px' }}>
           <div className="min-w-0 flex flex-col gap-5">
 
@@ -343,14 +594,16 @@ export function DataHubView({ orgName, userEmail }: { orgName: string; userEmail
               </div>
               <div className="bg-surface border border-hairline rounded-md overflow-hidden">
                 {counts.map(c => (
-                  <div key={c.key} className="flex items-center gap-3 px-4 py-2.5 border-b border-hairline last:border-b-0">
+                  <button type="button" key={c.key} onClick={() => { setColFilter(f => (f === c.key ? null : c.key)); setShown(PAGE_SIZE); }}
+                    aria-pressed={colFilter === c.key} title={colFilter === c.key ? 'Show every collection' : `Show only ${c.label}`}
+                    className={`w-full text-left flex items-center gap-3 px-4 py-2.5 border-b border-hairline last:border-b-0 transition-colors ${colFilter === c.key ? 'bg-[var(--accent-tint)]' : 'hover:bg-elevated'}`}>
                     <span className="w-7 h-7 rounded-sm flex items-center justify-center flex-none" style={{ background: c.tint }}>
                       <c.icon className="w-3.5 h-3.5" style={{ color: c.color }} />
                     </span>
                     <b className="flex-1 min-w-0 truncate text-[13px] font-medium tracking-[-.005em] text-primary">{c.label}</b>
                     <span className="font-mono text-[11px] text-secondary tabular-nums whitespace-nowrap">{c.files} file{c.files === 1 ? '' : 's'}</span>
                     <span className="font-mono text-[11px] text-tertiary tabular-nums whitespace-nowrap w-16 text-right">{fmtSize(c.bytes)}</span>
-                  </div>
+                  </button>
                 ))}
               </div>
             </div>
@@ -421,19 +674,22 @@ export function DataHubView({ orgName, userEmail }: { orgName: string; userEmail
             <div className="bg-surface border border-hairline rounded-md pt-[18px] pb-1">
               <div className="flex items-baseline justify-between gap-3 px-5 pb-3.5">
                 <div>
-                  <h2 className="text-[17px] font-semibold text-primary">Recent documents</h2>
-                  <p className="text-[12px] text-tertiary mt-1">Newest first, across every collection</p>
+                  <h2 className="text-[17px] font-semibold text-primary">Documents</h2>
+                  <p className="text-[12px] text-tertiary mt-1">
+                    Newest first{colFilter ? ` · ${COLLECTIONS.find(c => c.key === colFilter)!.label}` : ', across every collection'}{unreadOnly ? ' · not read yet' : ''}
+                  </p>
                 </div>
-                <span className="fd-eyebrow text-tertiary whitespace-nowrap tabular-nums">{visible.length} shown</span>
+                <span className="fd-eyebrow text-tertiary whitespace-nowrap tabular-nums">{Math.min(visible.length, tableDocs.length)} of {tableDocs.length}</span>
               </div>
-              <table className="w-full border-collapse">
+              {/* Fixed layout so a long file name truncates instead of widening the page on a phone. */}
+              <table className="w-full border-collapse table-fixed">
                 <thead>
                   <tr>
                     <Th className="pl-5">Name</Th>
-                    <Th hide>Size</Th>
-                    <Th hide>Last modified</Th>
-                    <Th>Fundir</Th>
-                    <Th className="pr-5 text-right">Action</Th>
+                    <Th hide className="w-[84px]">Size</Th>
+                    <Th hide className="w-[150px]">Last modified</Th>
+                    <Th className="w-[104px]">Fundir</Th>
+                    <Th className="pr-5 text-right w-[72px]">Action</Th>
                   </tr>
                 </thead>
                 <tbody>
@@ -444,7 +700,7 @@ export function DataHubView({ orgName, userEmail }: { orgName: string; userEmail
                   )}
                   {!loading && visible.length === 0 && (
                     <tr><td colSpan={5} className="px-5 py-8 text-center text-[12.5px] text-tertiary">
-                      {query ? `No documents match “${query}”.` : 'No documents yet — upload the first one.'}
+                      {docs.length === 0 ? 'No documents yet — upload the first one.' : 'No documents match these filters.'}
                     </td></tr>
                   )}
                   {visible.map(d => {
@@ -484,6 +740,14 @@ export function DataHubView({ orgName, userEmail }: { orgName: string; userEmail
                   })}
                 </tbody>
               </table>
+              {tableDocs.length > visible.length && (
+                <div className="flex items-center gap-3 px-5 py-3">
+                  <button type="button" onClick={() => setShown(n => n + PAGE_SIZE)} className="h-8 px-3.5 rounded-md border border-hairline bg-surface text-[12.5px] text-primary hover:bg-elevated">
+                    Show {Math.min(PAGE_SIZE, tableDocs.length - visible.length)} more
+                  </button>
+                  <button type="button" onClick={() => setShown(tableDocs.length)} className="fd-eyebrow text-accent">Show all {tableDocs.length}</button>
+                </div>
+              )}
             </div>
 
             {/* ── Metric entry (preserved workbook submission) ── */}
@@ -724,6 +988,90 @@ function MetricForm({
 }
 
 // ── Local primitives ────────────────────────────────────────────────────────
+
+function Highlight({ text, terms }: { text: string; terms: string[] }) {
+  return (
+    <>
+      {highlightRuns(text, terms).map((r, i) => r.hit
+        ? <mark key={i} className="rounded-[2px] px-[1px] text-primary" style={{ background: 'rgba(12,107,90,.16)' }}>{r.text}</mark>
+        : <span key={i}>{r.text}</span>)}
+    </>
+  );
+}
+
+function ResultGroup({ title, count, note, children }: { title: string; count: number | null; note?: string; children: React.ReactNode }) {
+  return (
+    <div className="pt-3 border-b border-hairline last:border-b-0">
+      <div className="flex items-baseline gap-2 px-5 pb-2">
+        <span className="fd-eyebrow text-secondary">{title}</span>
+        {count !== null && <span className="font-mono text-[10.5px] text-tertiary tabular-nums">{count}</span>}
+        {note && <span className="text-[11.5px] text-tertiary">· {note}</span>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function DocIcon({ d }: { d?: Pick<HubDoc, 'name' | 'folder'> }) {
+  const col = COLLECTIONS.find(c => c.key === (d ? collectionOf(d) : 'narrative'))!;
+  return (
+    <span className="w-7 h-7 rounded-md flex items-center justify-center flex-none" style={{ background: col.tint }}>
+      <col.icon className="w-3.5 h-3.5" style={{ color: col.color }} />
+    </span>
+  );
+}
+
+function OpenLink({ href }: { href: string | null | undefined }) {
+  if (!href) return null;
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer" title="Open in OneDrive" aria-label="Open in OneDrive"
+       className="inline-flex text-tertiary hover:text-accent transition-colors flex-none">
+      <ExternalLink className="w-[15px] h-[15px]" />
+    </a>
+  );
+}
+
+function DocRow({ d, terms, indexed }: { d: HubDoc; terms: string[]; indexed: boolean }) {
+  const col = COLLECTIONS.find(c => c.key === collectionOf(d))!;
+  return (
+    <div className="flex items-center gap-3 px-5 py-2.5 hover:bg-elevated transition-colors">
+      <DocIcon d={d} />
+      <span className="min-w-0 flex-1">
+        <b className="block text-[13px] font-medium text-primary truncate"><Highlight text={d.name} terms={terms} /></b>
+        <i className="not-italic text-[12px] text-tertiary">
+          {d.folder ? <><Highlight text={d.folder} terms={terms} /> · </> : ''}{col.label} · {fmtWhen(d.modified)}
+        </i>
+      </span>
+      <span className={`fd-eyebrow hidden sm:inline-flex items-center gap-1.5 whitespace-nowrap ${indexed ? 'text-accent' : 'text-tertiary'}`}>
+        <span className="w-1.5 h-1.5 rounded-full" style={{ background: indexed ? 'var(--accent)' : 'var(--border-hairline)' }} />
+        {indexed ? 'Indexed' : 'Not read'}
+      </span>
+      <OpenLink href={d.webUrl} />
+    </div>
+  );
+}
+
+function InsideRow({ h, d, terms, related }: { h: DocSearchHit; d?: HubDoc; terms: string[]; related?: boolean }) {
+  return (
+    <div className="flex items-start gap-3 px-5 py-2.5 hover:bg-elevated transition-colors">
+      <DocIcon d={d ?? { name: h.docName, folder: null }} />
+      <span className="min-w-0 flex-1">
+        <span className="flex items-baseline gap-2 min-w-0">
+          <b className="text-[13px] font-medium text-primary truncate">{d?.name ?? h.docName}</b>
+          <span className="font-mono text-[10.5px] text-tertiary whitespace-nowrap tabular-nums">
+            {related ? <><Sparkles className="w-3 h-3 inline -mt-px mr-1" />related</> : `${h.passages} passage${h.passages === 1 ? '' : 's'}${h.allTerms ? '' : ' · some words'}`}
+          </span>
+        </span>
+        {h.snippets.map((s, i) => (
+          <span key={i} className="block mt-1 text-[12.5px] leading-[1.55] text-secondary" style={{ overflowWrap: 'anywhere' }}>
+            <Highlight text={s.snippet} terms={terms} />
+          </span>
+        ))}
+      </span>
+      <OpenLink href={d?.webUrl} />
+    </div>
+  );
+}
 
 function RailStat({ label, value }: { label: string; value: number }) {
   return (

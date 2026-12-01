@@ -91,14 +91,29 @@ interface ChildItem {
   lastModifiedBy?: { user?: { displayName?: string } };
 }
 
-async function listChildren(token: string, base: string, itemId: string): Promise<ChildItem[]> {
-  const res = await graphFetch(
-    token,
+// Graph returns at most one page (here 200 items) per call and points at the
+// rest with @odata.nextLink. Following it matters: a folder with more files
+// than one page used to show only the first page, and anything past it was
+// invisible to the Data Hub, to search and to the document index.
+const MAX_LISTING = 5000;
+
+async function listChildrenPaged(token: string, base: string, itemId: string): Promise<{ items: ChildItem[]; truncated: boolean }> {
+  const items: ChildItem[] = [];
+  let next: string | undefined =
     `${base}/items/${itemId}/children` +
-    `?$select=id,name,size,webUrl,lastModifiedDateTime,lastModifiedBy,folder&$top=200`,
-  );
-  const data = await res.json();
-  return (data.value ?? []) as ChildItem[];
+    `?$select=id,name,size,webUrl,lastModifiedDateTime,lastModifiedBy,folder&$top=200`;
+  while (next) {
+    const res = await graphFetch(token, next);
+    const data = await res.json() as { value?: ChildItem[]; '@odata.nextLink'?: string };
+    items.push(...(data.value ?? []));
+    next = data['@odata.nextLink'];
+    if (items.length >= MAX_LISTING) return { items, truncated: !!next };
+  }
+  return { items, truncated: false };
+}
+
+async function listChildren(token: string, base: string, itemId: string): Promise<ChildItem[]> {
+  return (await listChildrenPaged(token, base, itemId)).items;
 }
 
 /** Move a file under a new parent; on a name clash, suffix the name and retry. */
@@ -432,23 +447,39 @@ async function readRows(token: string, h: HubHandles, base: string): Promise<Hub
   return rows;
 }
 
-async function readDocuments(token: string, h: HubHandles, base: string): Promise<HubDocument[]> {
+const MAX_SUBFOLDERS = 60;
+
+async function readDocuments(token: string, h: HubHandles, base: string): Promise<{ documents: HubDocument[]; complete: boolean }> {
   // Server-side $orderby/$filter are not reliable across drive kinds, so the
   // listing is plain and sorting happens here. Files one level down (a
   // "Financials" or "Board" sub-folder someone made in SharePoint) are
   // included too, tagged with the folder name, so nothing goes missing just
   // because staff organised the library.
-  const top = await listChildren(token, base, h.docsId);
-  const subfolders = top.filter(f => f.folder).slice(0, 25);
-  const nested = await Promise.all(subfolders.map(async sf => {
-    try { return (await listChildren(token, base, sf.id)).filter(f => !f.folder).map(f => ({ f, folder: sf.name })); }
-    catch { return []; }
+  //
+  // Every file is returned (no "newest 100" cut): the page shows the newest
+  // first and searches all of them, and the index reconcile uses this list to
+  // decide what was deleted. `complete` is false when any part of the listing
+  // failed or was capped, so that reconcile never mistakes "not listed" for
+  // "deleted".
+  const topList = await listChildrenPaged(token, base, h.docsId);
+  let complete = !topList.truncated;
+  const allSub = topList.items.filter(f => f.folder);
+  if (allSub.length > MAX_SUBFOLDERS) complete = false;
+  const nested = await Promise.all(allSub.slice(0, MAX_SUBFOLDERS).map(async sf => {
+    try {
+      const sub = await listChildrenPaged(token, base, sf.id);
+      if (sub.truncated) complete = false;
+      return sub.items.filter(f => !f.folder).map(f => ({ f, folder: sf.name }));
+    } catch {
+      complete = false;
+      return [];
+    }
   }));
   const all = [
-    ...top.filter(f => !f.folder).map(f => ({ f, folder: null as string | null })),
+    ...topList.items.filter(f => !f.folder).map(f => ({ f, folder: null as string | null })),
     ...nested.flat(),
   ];
-  return all
+  const documents = all
     .map(({ f, folder }) => ({
       id:         f.id,
       name:       f.name,
@@ -458,13 +489,16 @@ async function readDocuments(token: string, h: HubHandles, base: string): Promis
       modifiedBy: f.lastModifiedBy?.user?.displayName ?? null,
       folder,
     }))
-    .sort((a, b) => (b.modified ?? '').localeCompare(a.modified ?? ''))
-    .slice(0, 100);
+    .sort((a, b) => (b.modified ?? '').localeCompare(a.modified ?? ''));
+  return { documents, complete };
 }
 
 export interface HubState {
   rows:        HubRow[];
+  /** Every file in the Documents folder (and one level of sub-folders), newest first. */
   documents:   HubDocument[];
+  /** False when part of the listing failed or was capped; never treat a missing file as deleted then. */
+  documentsComplete: boolean;
   workbookUrl: string | null;
   docsUrl:     string | null;
   /** Where the hub physically lives, so the app can say so out loud. */
@@ -478,14 +512,16 @@ export interface HubState {
  */
 export async function getHubState(token: string, orgCode: string): Promise<HubState> {
   return withHandles(token, orgCode, async (h, base) => {
-    const [rows, documents] = await Promise.all([
+    const [rows, listing] = await Promise.all([
       readRows(token, h, base),
       readDocuments(token, h, base),
     ]);
     // Memoized — this is a map lookup, not another Graph round-trip.
     const drive = await resolveDrive(token, orgCode);
     return {
-      rows, documents,
+      rows,
+      documents: listing.documents,
+      documentsComplete: listing.complete,
       workbookUrl: h.workbookUrl,
       docsUrl: h.docsUrl,
       location: { kind: drive.kind, label: drive.label, webUrl: drive.webUrl },
