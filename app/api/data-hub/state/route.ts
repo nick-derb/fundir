@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { getAuthContext } from '@/lib/auth-context';
 import { getValidToken, getIntegration } from '@/lib/oauth-tokens';
 import { getHubState, hubDiagnostics } from '@/lib/data-hub';
-import { createServerClient } from '@/lib/supabase';
+import { listIndexedDocuments } from '@/lib/cyc-context/index-read';
 import { invalidateHandles } from '@/lib/data-hub-state';
 
 export const maxDuration = 60;
@@ -44,15 +44,9 @@ export async function GET() {
 
     // Which documents Fundir has actually read into the advisor's knowledge
     // base, so the table can show a real "Indexed" state instead of a guess.
-    const db = createServerClient();
-    const { data: chunkRows } = await db
-      .from('cyc_context_chunks')
-      .select('source_doc_id')
-      .eq('org_id', ctx.orgId)
-      .eq('kind', 'document');
-    const indexedDocIds = Array.from(
-      new Set((chunkRows ?? []).map(r => r.source_doc_id as string).filter(Boolean)),
-    );
+    // Paged, so an index past 1,000 passages still reports every read document.
+    const index = await listIndexedDocuments(ctx.orgId);
+    const indexedDocIds = Array.from(index.docIds);
 
     return NextResponse.json({
       connected:   true,
@@ -62,7 +56,7 @@ export async function GET() {
       docsUrl:     state.docsUrl,
       location:    state.location,
       indexedDocIds,
-      corpus: { documents: indexedDocIds.length, chunks: (chunkRows ?? []).length },
+      corpus: { documents: indexedDocIds.length, chunks: index.passages },
       health: {
         account:     integration?.user_email ?? null,
         connectedAt: integration?.connected_at ?? null,
