@@ -14,6 +14,8 @@
 // the intended cadence — board turnover is slow, and each employer scan is
 // remembered for 180 days so a re-run never re-spends credits on it.
 
+import { getTenantProfile } from '@/lib/tenant/resolve';
+import { CHICAGO_GEO } from '@/lib/tenant/geo';
 import { createServerClient } from '@/lib/supabase';
 import {
   enrichProfile, searchEmployees, resolveCompany, isLinkedInConfigured,
@@ -26,7 +28,7 @@ import { normalizeOrgName } from '@/lib/network/normalize';
  * (linkedin_company_id / linkedin_company_url / domain). A miss is memoized too
  * so an unresolvable name never re-spends credits.
  */
-export async function resolveCompanyMemo(db: ReturnType<typeof createServerClient>, name: string, budget: CallBudget): Promise<CompanyMatch | null> {
+export async function resolveCompanyMemo(db: ReturnType<typeof createServerClient>, name: string, budget: CallBudget, home?: RegExp): Promise<CompanyMatch | null> {
   const key = normalizeOrgName(name);
   const { data: org } = await db.from('network_organizations').select('id, name, metadata').eq('normalized_name', key).limit(1).maybeSingle();
   const meta = (org?.metadata ?? {}) as Record<string, unknown>;
@@ -34,7 +36,7 @@ export async function resolveCompanyMemo(db: ReturnType<typeof createServerClien
   if (typeof meta.linkedin_company_id === 'string' && meta.linkedin_company_id) {
     return { companyId: meta.linkedin_company_id, name: org?.name ?? name, linkedinUrl: (meta.linkedin_company_url as string) ?? null, domain: (meta.domain as string) ?? null, hqCity: null, employeeCount: null };
   }
-  const match = await resolveCompany(name, budget);
+  const match = await resolveCompany(name, budget, home);
   if (org) {
     await db.from('network_organizations').update({
       metadata: { ...meta, linkedin_company_id: match?.companyId ?? null, linkedin_company_url: match?.linkedinUrl ?? null, domain: match?.domain ?? meta.domain ?? null, linkedin_resolved_at: new Date().toISOString() },
@@ -140,13 +142,13 @@ export async function getNetworkState(orgId: string): Promise<NetworkState> {
 
 // ── Scoring ─────────────────────────────────────────────────────────────────
 
-function scoreHit(hit: EmployeeHit, viaCount: number): { score: number; tier: string | null } {
+function scoreHit(hit: EmployeeHit, viaCount: number, local: RegExp = CHICAGO_GEO.locationTerms): { score: number; tier: string | null } {
   const t = `${hit.title ?? ''} ${hit.headline ?? ''}`;
   let score = 0; let tier: string | null = null;
   if (TITLE_STRONG.test(t)) { score += 45; tier = 'fundraising / philanthropy'; }
   if (TITLE_EXEC.test(t))   { score += 25; tier = tier ?? 'senior leadership'; }
   if (!tier) return { score: 0, tier: null };  // irrelevant title → not a lead
-  if (/chicago|illinois|\bil\b/i.test(hit.location ?? '')) score += 15;
+  if (local.test(hit.location ?? '')) score += 15;
   score += Math.min(15, (viaCount - 1) * 10);  // multiple board members share this org
   return { score: Math.min(100, score), tier };
 }
@@ -243,7 +245,8 @@ export async function runRefreshStep(orgId: string, opts: { categories?: Refresh
       if (v.rejected) errors.push(`${v.rejected} candidate URL${v.rejected === 1 ? '' : 's'} rejected (profile did not corroborate the person)`);
       // Only search once the web-search candidates are drained, so credits go to the cheap check first.
       if (!v.verified.length && !v.probable.length && !v.rejected && !v.errors.length) {
-        const d = await discoverByEmployer(db, orgId, budget, DISCOVER_PER_STEP, resolveCompanyMemo);
+        const home = (await getTenantProfile(db, orgId)).geo.locationTerms;
+        const d = await discoverByEmployer(db, orgId, budget, DISCOVER_PER_STEP, (d2, n, b) => resolveCompanyMemo(d2, n, b, home));
         discovered.push(...d.found);
         errors.push(...d.errors);
         if (d.none || d.ambiguous || d.unresolvable) errors.push(`name search: ${d.none} not found, ${d.ambiguous} ambiguous, ${d.unresolvable} employer not on LinkedIn`);
@@ -289,7 +292,7 @@ export async function runRefreshStep(orgId: string, opts: { categories?: Refresh
       try {
         // Resolve the employer to its LinkedIn company id once; memoize on the
         // org node so a re-run never spends the ~3 resolution calls again.
-        const match = await resolveCompanyMemo(db, c.display, budget);
+        const match = await resolveCompanyMemo(db, c.display, budget, (await getTenantProfile(db, orgId)).geo.locationTerms);
         if (!match) {
           await db.from('network_org_scans').upsert(
             { org_id: orgId, company: c.display, scanned_at: new Date().toISOString(), results: 0 },
@@ -365,6 +368,7 @@ async function pendingCompanies(orgId: string): Promise<{
   companiesPending: { display: string; viaPersonIds: string[] }[];
 }> {
   const db = createServerClient();
+  const tenant = await getTenantProfile(db, orgId);
   const [{ data: people }, { data: scans }] = await Promise.all([
     db.from('network_people')
       .select('id, network_employments(org_name)')
@@ -385,7 +389,7 @@ async function pendingCompanies(orgId: string): Promise<{
       const display = e.org_name.trim();
       const key = normCo(display);
       if (!key || key.length < 3 || GENERIC_ORG.test(display)) continue;
-      if (/chicago youth centers/i.test(display)) continue;   // that's us
+      if (tenant.ownNamePattern.test(display)) continue;   // that's us
       if (recentlyScanned.has(key)) continue;
       const cur = byCo.get(key) ?? { display, viaPersonIds: [] };
       if (!cur.viaPersonIds.includes(p.id as string)) cur.viaPersonIds.push(p.id as string);
@@ -404,6 +408,7 @@ async function storeLeads(
   hits: EmployeeHit[],
 ): Promise<number> {
   const db = createServerClient();
+  const tenant = await getTenantProfile(db, orgId);
 
   // Don't rediscover CYC's own people as leads.
   const { data: ownRows } = await db.from('network_people')
@@ -416,7 +421,7 @@ async function storeLeads(
   const via = viaRows?.[0] ?? null;
 
   const scoredHits = hits
-    .map(h => ({ h, ...scoreHit(h, viaCount) }))
+    .map(h => ({ h, ...scoreHit(h, viaCount, tenant.geo.locationTerms) }))
     .filter(x => x.score > 0 && !ownUrls.has(x.h.url))
     .sort((a, b) => b.score - a.score)
     .slice(0, LEADS_PER_COMPANY);

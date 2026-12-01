@@ -5,6 +5,7 @@ import { AppShell } from '@/components/app-shell';
 import { ProspectingView, type Sheet, type InstrumentlSummary } from '@/components/prospecting/prospecting-view';
 import { orgShortName } from '@/lib/org-label';
 import { getBmfSheet } from '@/lib/prospecting/bmf-sheet';
+import { getTenantProfile } from '@/lib/tenant/resolve';
 
 export const dynamic = 'force-dynamic';
 
@@ -24,7 +25,7 @@ export default async function ProspectingPage() {
   const org = ctx.orgId;
   const us = orgShortName(ctx.orgName);
 
-  const [cult, board, queue, metro, peers, prospects, bmf, subs] = await Promise.all([
+  const [cult, board, queue, metro, peers, prospects, bmf, subs, tenant] = await Promise.all([
     db.from('cyc_cultivation').select('foundation_name, bmf_ein, in_il_bmf, funder_type, total_assets, funding_focus, notes', { count: 'exact' }).eq('org_id', org).limit(ROW_LIMIT),
     db.from('funder_board_members').select('foundation_name, member_name, title, connection_to_cyc, connection_type, who_knows_them, outreach_status', { count: 'exact' }).eq('org_id', org).limit(ROW_LIMIT),
     db.from('cyc_research_queue').select('priority, ein, organization_name, funder_type, city, total_assets, owner, next_action, status', { count: 'exact' }).eq('org_id', org).order('priority').limit(ROW_LIMIT),
@@ -34,7 +35,11 @@ export default async function ProspectingPage() {
     // Shared by every organization and cached (see lib/prospecting/bmf-sheet).
     getBmfSheet(ROW_LIMIT).catch(() => ({ rows: [], count: 0 })),
     db.from('cyc_grant_submissions').select('project, status, outcome').eq('org_id', org),
+    getTenantProfile(db, org),
   ]);
+  // Sheet names in the organization's own terms (CYC's and any Chicago youth org's read as before).
+  const metroLabel = tenant.geo.regionSlug === 'chicago-metro' ? 'Chicago Metro Funders' : `${tenant.geo.city || tenant.geo.stateName || 'Local'} Funders`;
+  const peersLabel = tenant.cause.key === 'youth' ? 'Peer Youth Orgs' : 'Peer Orgs';
 
   const count = (n: number | null | undefined) => (n ?? 0).toLocaleString('en-US');
 
@@ -61,14 +66,14 @@ export default async function ProspectingPage() {
       rows: (queue.data ?? []).map(r => [s(r.priority), s(r.ein), s(r.organization_name), s(r.funder_type), s(r.city), money(r.total_assets), s(r.owner), s(r.next_action), s(r.status)]),
     },
     {
-      key: 'metro', label: 'Chicago Metro Funders', total: count(metro.count), locked: true,
+      key: 'metro', label: metroLabel, total: count(metro.count), locked: true,
       note: 'Cleaned from the IRS Business Master File.',
       cols: ['EIN', 'Organization Name', 'Funder Type', 'City', 'ZIP', 'Total Assets ($)', 'NTEE Code', 'Files 990-PF'],
       lock: 'all',
       rows: (metro.data ?? []).map(r => [s(r.ein), s(r.name), s(r.funder_type), s(r.city), s(r.zip), money(r.total_assets), s(r.ntee_code), s(r.files_990pf)]),
     },
     {
-      key: 'peers', label: 'Peer Youth Orgs', total: count(peers.count), locked: true,
+      key: 'peers', label: peersLabel, total: count(peers.count), locked: true,
       note: `Organizations sharing ${us} NTEE codes. Used for grantee overlap.`,
       cols: ['EIN', 'Organization Name', 'Peer Category', 'NTEE Code', 'City', 'Total Assets ($)', 'Revenue ($)', `Same NTEE as ${us}`],
       lock: 'all',

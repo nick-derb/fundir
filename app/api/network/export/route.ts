@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext } from '@/lib/auth-context';
+import { orgShortName } from '@/lib/org-label';
 import { getValidToken } from '@/lib/oauth-tokens';
 import { uploadDocument } from '@/lib/data-hub';
 import { buildNetworkSnapshot, buildNetworkWorkbook, buildNetworkJson, networkWorkbookName, networkJsonName } from '@/lib/network/export';
@@ -14,7 +15,7 @@ export async function GET(req: NextRequest) {
   const json = req.nextUrl.searchParams.get('format') === 'json';
   try {
     const buf = json ? await buildNetworkJson(ctx.orgId) : await buildNetworkWorkbook(ctx.orgId);
-    return new NextResponse(new Uint8Array(buf), { headers: { 'Content-Type': json ? 'application/json' : XLSX_TYPE, 'Content-Disposition': `attachment; filename="${json ? networkJsonName() : networkWorkbookName()}"` } });
+    return new NextResponse(new Uint8Array(buf), { headers: { 'Content-Type': json ? 'application/json' : XLSX_TYPE, 'Content-Disposition': `attachment; filename="${json ? networkJsonName(orgShortName(ctx.orgName)) : networkWorkbookName(orgShortName(ctx.orgName))}"` } });
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : 'Export failed' }, { status: 500 });
   }
@@ -32,8 +33,8 @@ export async function POST() {
   try {
     const snap = await buildNetworkSnapshot(ctx.orgId);
     const [xlsx, json] = await Promise.all([buildNetworkWorkbook(ctx.orgId, snap), buildNetworkJson(ctx.orgId, snap)]);
-    const doc = await uploadDocument(token, ctx.orgCode, networkWorkbookName(), xlsx, XLSX_TYPE);
-    const docJson = await uploadDocument(token, ctx.orgCode, networkJsonName(), json, 'application/json');
+    const doc = await uploadDocument(token, ctx.orgCode, networkWorkbookName(orgShortName(ctx.orgName)), xlsx, XLSX_TYPE);
+    const docJson = await uploadDocument(token, ctx.orgCode, networkJsonName(orgShortName(ctx.orgName)), json, 'application/json');
     return NextResponse.json({ ok: true, document: { name: doc.name, webUrl: doc.webUrl }, json: { name: docJson.name, webUrl: docJson.webUrl }, counts: snap.meta.counts });
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : 'Export failed' }, { status: 500 });

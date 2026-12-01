@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext } from '@/lib/auth-context';
 import { createServerClient } from '@/lib/supabase';
 import { previewGrantReport, commitGrantReport, reportYears } from '@/lib/grant-report';
+import { revalidateSuccessProfile } from '@/lib/success-profile/load';
+import { clearTenantCache } from '@/lib/tenant/resolve';
 
 export const maxDuration = 120;
 
@@ -32,7 +34,10 @@ export async function POST(req: NextRequest) {
   const db = createServerClient();
   try {
     if (!commit) return NextResponse.json({ preview: await previewGrantReport(db, ctx.orgId, buffer, file.name, fy) });
-    return NextResponse.json({ ok: true, ...(await commitGrantReport(db, ctx.orgId, buffer, ctx.email, file.name, fy)), at: new Date().toISOString() });
+    const committed = await commitGrantReport(db, ctx.orgId, buffer, ctx.email, file.name, fy);
+    // New history: what Fundir learned from it (success profile, ask range) is recomputed on next use.
+    revalidateSuccessProfile(ctx.orgId); clearTenantCache(ctx.orgId);
+    return NextResponse.json({ ok: true, ...committed, at: new Date().toISOString() });
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : 'Import failed' }, { status: 400 });
   }

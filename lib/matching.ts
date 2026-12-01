@@ -296,6 +296,15 @@ export interface ProgramEmbeddingRef {
   weight:      number;
 }
 
+/**
+ * The track-record ("historical") factor from an organization's own grant
+ * history (lib/success-profile): given the program the grant matched best,
+ * how likely this organization is to win something like it, 0–1. Supplied
+ * only for organizations scored in learned mode; without it the factor is
+ * the agency / ALN win-rate lookup it has always been.
+ */
+export type TrackRecordFn = (matchedProgram: string | undefined) => { score: number; reasons: string[] } | null;
+
 export function computeMatchScore(
   grantEmbedding: number[],
   programEmbeddings: ProgramEmbeddingRef[],
@@ -306,6 +315,7 @@ export function computeMatchScore(
   orgProfile: OrgMatchProfile,
   craSnapshot?: OrgCraSnapshot | null,
   funderAffinity?: FunderAffinityResult | null,
+  trackRecord?: TrackRecordFn,
 ): ScoreBreakdown {
   // Per-program semantic: take the best matching program and remember which
   // one it was so the UI can surface "This matches your Teen Leadership
@@ -328,7 +338,8 @@ export function computeMatchScore(
   const eligibility = computeEligibility(extractedFields, orgProfile, craSnapshot);
   const financial   = (financialResult ?? neutralFinancialResult()).score / 100;
 
-  const historical =
+  const fit = trackRecord ? trackRecord(bestProgram || undefined) : null;
+  const historical = fit ? fit.score :
     orgProfile.historicalWinRates[agencyCode] ??
     orgProfile.historicalWinRates[alnCodes?.[0]] ??
     0.35; // reduced default: was 0.5, now 0.35 to avoid over-crediting unknown agencies
@@ -393,6 +404,7 @@ export function computeMatchScore(
     historical:    historical  * 100,
     strategic:     strategic   * 100,
     funder_affinity:        affinity * 100,
+    ...(fit ? { trackRecordReasons: fit.reasons } : {}),
     funderAffinityEvidence: funderAffinity?.evidence,
     matchedProgram: bestProgram || undefined,
     craEvidence,

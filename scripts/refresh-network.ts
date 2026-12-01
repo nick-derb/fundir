@@ -15,6 +15,9 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
+/** Which organization to run for: --org=CODE (CYC2026 by default). */
+const ORG_CODE = process.argv.find(a => a.startsWith('--org='))?.slice('--org='.length) ?? 'CYC2026';
+
 function loadEnv() {
   const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
   for (const line of readFileSync(join(ROOT, '.env.local'), 'utf8').split(/\r?\n/)) {
@@ -38,7 +41,7 @@ async function main() {
   const { runRefreshStep } = await import('@/lib/network/refresh');
   type RefreshCategory = import('@/lib/network/refresh').RefreshCategory;
   const db = createServerClient();
-  const { data: orgRow, error } = await db.from('organizations').select('id').eq('org_code', 'CYC2026').single();
+  const { data: orgRow, error } = await db.from('organizations').select('id').eq('org_code', ORG_CODE).single();
   if (error || !orgRow) throw new Error('CYC org not found: ' + (error?.message ?? ''));
 
   let totalCalls = 0, totalCredits = 0;

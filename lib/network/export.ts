@@ -5,8 +5,8 @@
 import { createServerClient } from '@/lib/supabase';
 import { buildSnapshot, workbookFromSnapshot, workbookBuffer, snapshotJson, snapshotNames, type Snapshot } from '@/lib/network/snapshot';
 
-export function networkWorkbookName(): string { return snapshotNames().xlsx; }
-export function networkJsonName(): string { return snapshotNames().json; }
+export function networkWorkbookName(short = 'CYC'): string { return snapshotNames(new Date(), short).xlsx; }
+export function networkJsonName(short = 'CYC'): string { return snapshotNames(new Date(), short).json; }
 
 export async function buildNetworkSnapshot(orgId: string): Promise<Snapshot> {
   return buildSnapshot(createServerClient(), orgId);

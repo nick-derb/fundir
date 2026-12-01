@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext } from '@/lib/auth-context';
+import { getTenantProfile } from '@/lib/tenant/resolve';
 import { createServerClient } from '@/lib/supabase';
 import { isLinkedInConfigured } from '@/lib/network/linkedin';
-import { targetStatus, runTargetStep, addTarget, removeTarget, seedStarter, listTargets, finalizeTargets, CHICAGO_STARTER } from '@/lib/network/targets';
+import { targetStatus, runTargetStep, addTarget, removeTarget, seedStarter, listTargets, finalizeTargets, starterFor } from '@/lib/network/targets';
 
 // Target companies: the list CYC wants community-affairs and giving contacts
 // at, and the bounded LinkedIn scan that finds them. GET returns the list and
@@ -14,7 +15,10 @@ export const maxDuration = 300;
 export async function GET() {
   const ctx = await getAuthContext();
   if (!ctx) return NextResponse.json({ error: 'Not authenticated' }, { status: 401 });
-  try { return NextResponse.json({ ...(await targetStatus(ctx.orgId)), starter: CHICAGO_STARTER }); }
+  try {
+    const tenant = await getTenantProfile(createServerClient(), ctx.orgId);
+    return NextResponse.json({ ...(await targetStatus(ctx.orgId)), starter: starterFor(tenant) });
+  }
   catch (e) { return NextResponse.json({ error: e instanceof Error ? e.message : 'Status failed' }, { status: 500 }); }
 }
 

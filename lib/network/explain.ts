@@ -12,8 +12,12 @@
 
 import Anthropic from '@anthropic-ai/sdk';
 import { createServerClient } from '@/lib/supabase';
-import { buildEvidencePacks, sourceLabel, type EvidencePack, type EvidenceItem } from '@/lib/network/evidence';
-import { PROGRAM_TERMS, POPULATION_TERMS, CHICAGO_TERMS } from '@/lib/network/scoring';
+import { buildEvidencePacks, sourceLabel, CYC_PACK_VOICE, type EvidencePack, type EvidenceItem, type PackVoice } from '@/lib/network/evidence';
+import { noFundingText } from '@/lib/network/scoring';
+
+/** Whose lead a pack is (CYC for packs built before tenants existed). */
+const voiceOf = (pack: EvidencePack): PackVoice => pack.voice ?? CYC_PACK_VOICE;
+const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 type Db = ReturnType<typeof createServerClient>;
 export const GENERATOR = 'explain:v1';
@@ -158,7 +162,8 @@ export function validateBullet(b: Bullet, items: Map<string, EvidenceItem>, allo
 
 export function validateExplanation(draft: { thesis?: unknown; sections?: unknown; recommended_action?: unknown; confidence_note?: unknown }, pack: EvidencePack): { thesis: string; sections: Section[]; recommended_action: Bullet; confidence_note: string; validation: Explanation['validation'] } {
   const items = new Map(pack.items.map(i => [i.id, i]));
-  const allowedNames = ['CYC', 'Chicago Youth Centers', 'Fundir', pack.target.name, pack.via?.name, pack.trustee?.name].filter(Boolean) as string[];
+  const vo = voiceOf(pack);
+  const allowedNames = [vo.short, vo.name, 'Fundir', pack.target.name, pack.via?.name, pack.trustee?.name, ...vo.extraNames].filter(Boolean) as string[];
   const dropped: Explanation['validation']['dropped'] = [];
   let total = 0, kept = 0;
   const sections: Section[] = [];
@@ -198,14 +203,17 @@ export function validateExplanation(draft: { thesis?: unknown; sections?: unknow
 
 // ── Deterministic composer (no model) ───────────────────────────────────────
 export function composeExplanation(pack: EvidencePack): Omit<Explanation, 'generated_at' | 'cost_usd'> {
+  const vo = voiceOf(pack);
+  const programRe = new RegExp(vo.programPattern, 'i'), populationRe = new RegExp(vo.populationPattern, 'i'), localRe = new RegExp(vo.localPattern, 'i');
+  const inStateRe = new RegExp(`in ${escRe(vo.stateName)}`, 'i');
   const by = (k: EvidenceItem['kind'] | EvidenceItem['kind'][]) => pack.items.filter(i => (Array.isArray(k) ? k : [k]).includes(i.kind));
   const one = (i: EvidenceItem): Bullet => ({ text: i.text, evidence: [i.id] });
   const sections: Section[] = [];
   const funding = by(['funding_summary', 'cyc_funding']).filter(i => i.kind !== 'cyc_funding' || pack.funding_to_cyc_identified);
   if (funding.length) sections.push({ heading: 'Funding fit', bullets: funding.map(one) });
-  const program = [...by('grant').filter(i => PROGRAM_TERMS.test(i.text) || POPULATION_TERMS.test(i.text)).slice(0, 3), ...by('program')];
+  const program = [...by('grant').filter(i => programRe.test(i.text) || populationRe.test(i.text)).slice(0, 3), ...by('program')];
   if (program.length) sections.push({ heading: 'Program fit', bullets: program.map(one) });
-  const geo = [...by('funding_summary').filter(i => /in illinois/i.test(i.text)), ...by('organization').filter(i => CHICAGO_TERMS.test(i.text))];
+  const geo = [...by('funding_summary').filter(i => inStateRe.test(i.text)), ...by('organization').filter(i => localRe.test(i.text))];
   if (geo.length) sections.push({ heading: 'Geographic fit', bullets: geo.map(one) });
   const rel = by(['relationship', 'tie', 'seat']);
   if (rel.length) sections.push({ heading: 'Relationship', bullets: rel.map(one) });
@@ -216,8 +224,8 @@ export function composeExplanation(pack: EvidencePack): Omit<Explanation, 'gener
   // Inferred items that no other section already shows verbatim.
   const shown = new Set(sections.flatMap(s => s.bullets.flatMap(b => b.evidence)));
   for (const i of pack.items.filter(i => i.verification === 'inferred' && i.kind !== 'grant' && !shown.has(i.id)).slice(0, 2)) risks.push({ text: `Inferred, not documented: ${i.text}`, evidence: [i.id] });
-  if (pack.items.some(i => i.kind === 'funding_summary' && i.verification === 'inferred')) risks.push({ text: 'All funding evidence for this lead comes from CYC\'s uncited seed list; the score discounts it until a filing citation is attached.', evidence: [by('funding_summary')[0].id] });
-  if (by('grant').some(i => /seed list/i.test(i.text))) { const g = by('grant').find(i => /seed list/i.test(i.text))!; risks.push({ text: `Some funding evidence comes from CYC's uncited seed list and is discounted in the score: ${g.text}`, evidence: [g.id] }); }
+  if (pack.items.some(i => i.kind === 'funding_summary' && i.verification === 'inferred')) risks.push({ text: `All funding evidence for this lead comes from ${vo.possessive} uncited seed list; the score discounts it until a filing citation is attached.`, evidence: [by('funding_summary')[0].id] });
+  if (by('grant').some(i => /seed list/i.test(i.text))) { const g = by('grant').find(i => /seed list/i.test(i.text))!; risks.push({ text: `Some funding evidence comes from ${vo.possessive} uncited seed list and is discounted in the score: ${g.text}`, evidence: [g.id] }); }
   if (risks.length) sections.push({ heading: 'Risks and unknowns', bullets: risks });
 
   const score = by('score')[0];
@@ -238,14 +246,15 @@ export function composeExplanation(pack: EvidencePack): Omit<Explanation, 'gener
 }
 
 function recommendedAction(pack: EvidencePack): Bullet {
+  const vo = voiceOf(pack);
   const rel = pack.items.find(i => i.kind === 'relationship' && i.verification !== 'inferred') ?? pack.items.find(i => i.kind === 'relationship');
   const tie = pack.items.find(i => i.kind === 'tie');
   const seat = pack.items.find(i => i.kind === 'seat');
   const cyc = pack.items.find(i => i.kind === 'cyc_funding');
   const fs = pack.items.find(i => i.kind === 'funding_summary');
-  if (pack.via && pack.trustee && rel) return { text: `Ask ${pack.via.name} whether they would be comfortable introducing CYC to ${pack.trustee.name} at ${pack.target.name}, noting the tie is ${rel.verification === 'verified' ? 'documented' : rel.verification === 'probable' ? 'documented but undated' : 'inferred and should be confirmed first'}.`, evidence: [rel.id, ...(seat ? [seat.id] : [])] };
+  if (pack.via && pack.trustee && rel) return { text: `Ask ${pack.via.name} whether they would be comfortable introducing ${vo.short} to ${pack.trustee.name} at ${pack.target.name}, noting the tie is ${rel.verification === 'verified' ? 'documented' : rel.verification === 'probable' ? 'documented but undated' : 'inferred and should be confirmed first'}.`, evidence: [rel.id, ...(seat ? [seat.id] : [])] };
   if (pack.via && tie) return { text: `Ask ${pack.via.name} how ${pack.target.name} handles community giving and who owns it, before any outreach.`, evidence: [tie.id] };
-  if (fs) return { text: `Research ${pack.target.name}'s application path and the program officer for youth grants, and look for a board or peer connection before outreach.`, evidence: [fs.id, ...(cyc ? [cyc.id] : [])] };
+  if (fs) return { text: `Research ${pack.target.name}'s application path and the program officer for ${vo.grantNoun} grants, and look for a board or peer connection before outreach.`, evidence: [fs.id, ...(cyc ? [cyc.id] : [])] };
   return { text: `Research ${pack.target.name} further before outreach; the current evidence is thin.`, evidence: [pack.items[0]?.id].filter(Boolean) as string[] };
 }
 
@@ -253,25 +262,29 @@ function confidenceNote(pack: EvidencePack): string {
   const grades = pack.items.map(i => i.verification).filter(Boolean);
   const inferred = grades.filter(g => g === 'inferred').length, verified = grades.filter(g => g === 'verified').length;
   const types = new Set(pack.items.map(i => i.source_type).filter(Boolean));
-  return `${pack.score.evidence_confidence}: ${verified} documented and ${inferred} inferred items across ${types.size} source type${types.size === 1 ? '' : 's'}${pack.funding_to_cyc_identified ? '' : '; no CYC funding relationship identified'}.`;
+  return `${pack.score.evidence_confidence}: ${verified} documented and ${inferred} inferred items across ${types.size} source type${types.size === 1 ? '' : 's'}${pack.funding_to_cyc_identified ? '' : `; no ${voiceOf(pack).short} funding relationship identified`}.`;
 }
 
 // ── Model generator ─────────────────────────────────────────────────────────
-const SYSTEM = `You write the "Why this lead?" panel for a nonprofit's development team (Chicago Youth Centers, "CYC") inside a relationship-intelligence tool.
+/** The system prompt, in the organization's name (CYC's wording, character for character, for CYC). */
+export function systemPrompt(v: Pick<PackVoice, 'name' | 'short'> = CYC_PACK_VOICE): string {
+  return `You write the "Why this lead?" panel for a nonprofit's development team (${v.name}, "${v.short}") inside a relationship-intelligence tool.
 You are given a numbered evidence pack (E1, E2, …). Hard rules:
 - Every bullet MUST cite one or more evidence ids and MUST be fully supported by the cited items. Do not add facts, numbers, names, dates, amounts or relationships that are not in the cited evidence.
 - Never assert or presume a personal relationship between people. Shared employment or board service is a possible introduction path, nothing more: write "whether they know each other", not "the status of his relationship". Refer to people by name or as they/them.
-- Never say an organization "never funded" or "does not fund" CYC. Where evidence says so, use exactly: "No CYC funding relationship identified in available data."
+- Never say an organization "never funded" or "does not fund" ${v.short}. Where evidence says so, use exactly: "${noFundingText(v.short)}"
 - If the only evidence for a point is graded "inferred" or "undated", say so in the bullet ("inferred", "undated").
 - Numbers must be copied verbatim from the evidence (you may write $150,000 as $150k).
 - Use organization and person names exactly as they appear in the evidence — no abbreviations, initialisms or nicknames the evidence does not use.
 - The recommended action must start with Ask / Consider / Research / Confirm / Identify / Request and must not promise an outcome.
 - Plain, specific, professional prose. No hype; no emoji. Be concise: at most three bullets per section, each under 35 words.
 Output strictly the JSON object requested. No prose outside the JSON, no code fences.`;
+}
 
 function userPrompt(pack: EvidencePack): string {
-  const lines = pack.items.map(i => `${i.id} [${i.kind}${i.verification ? `, ${i.verification}` : ''}${i.source_type ? `, ${sourceLabel(i.source_type)}` : ''}]: ${i.text}`).join('\n');
-  const who = pack.trustee && pack.via ? `Warm path: CYC ${pack.via.role ?? 'board member'} ${pack.via.name} → ${pack.trustee.name} at ${pack.target.name}.` : pack.via ? `CYC ${pack.via.role ?? 'board member'} ${pack.via.name} is the connection.` : 'No specific CYC person is on this path.';
+  const vo = voiceOf(pack);
+  const lines = pack.items.map(i => `${i.id} [${i.kind}${i.verification ? `, ${i.verification}` : ''}${i.source_type ? `, ${sourceLabel(i.source_type, vo.short)}` : ''}]: ${i.text}`).join('\n');
+  const who = pack.trustee && pack.via ? `Warm path: ${vo.short} ${pack.via.role ?? 'board member'} ${pack.via.name} → ${pack.trustee.name} at ${pack.target.name}.` : pack.via ? `${vo.short} ${pack.via.role ?? 'board member'} ${pack.via.name} is the connection.` : `No specific ${vo.short} person is on this path.`;
   return `LEAD: ${pack.target.name} (${pack.insight_type ?? pack.lead_type}). ${who}
 Deterministic score ${pack.score.opportunity_score}/100, evidence confidence ${pack.score.evidence_confidence}.
 
@@ -312,7 +325,7 @@ export function parseDraft(text: string): { draft: Record<string, unknown>; pars
 export async function explainWithModel(pack: EvidencePack): Promise<ExplainResult> {
   if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY is not configured');
   const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-  const res = await client.messages.create({ model: MODEL, max_tokens: 2500, temperature: 0, system: SYSTEM, messages: [{ role: 'user', content: userPrompt(pack) }] });
+  const res = await client.messages.create({ model: MODEL, max_tokens: 2500, temperature: 0, system: systemPrompt(voiceOf(pack)), messages: [{ role: 'user', content: userPrompt(pack) }] });
   const text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map(b => b.text).join('\n');
   const parsed = parseDraft(text);
   const { draft } = parsed;
@@ -350,7 +363,7 @@ export function revalidate(pack: EvidencePack, prev: Explanation): Explanation |
 
 export function estimateCostUsd(pack: EvidencePack): number {
   // ~4 chars per token; system + prompt in, ~700 tokens out.
-  const inTokens = Math.ceil((SYSTEM.length + userPrompt(pack).length) / 4);
+  const inTokens = Math.ceil((systemPrompt(voiceOf(pack)).length + userPrompt(pack).length) / 4);
   return inTokens * PRICE_IN + 700 * PRICE_OUT;
 }
 

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { revalidateSuccessProfile } from '@/lib/success-profile/load';
 import { createServerClient } from '@/lib/supabase';
 import { getAuthContext } from '@/lib/auth-context';
 
@@ -36,5 +37,7 @@ export async function PATCH(
       { status: 404 },
     );
   }
+  // An awarded or rejected match is a new data point for what Fundir learns from the org's history.
+  if (stage === 'awarded' || stage === 'rejected') revalidateSuccessProfile(ctx.orgId);
   return NextResponse.json(data);
 }

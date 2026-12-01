@@ -8,6 +8,9 @@
 // null until organizational descriptions (not just names) are available.
 
 import { createServerClient } from '@/lib/supabase';
+import { YOUTH_CAUSE, type CausePopulation } from '@/lib/tenant/causes';
+import type { TenantProfile } from '@/lib/tenant/profile';
+import { getTenantProfile } from '@/lib/tenant/resolve';
 
 export interface PeerCandidate {
   organization_id: string;
@@ -29,6 +32,15 @@ export interface PeerProfile {
   /** ZIP prefixes that fall inside the home county (Cook: 600–608; Chicago proper is 606–608). */
   cookCountyZipPrefixes: string[];
   keywords: RegExp;          // program vocabulary
+  // The rest default to CYC's youth-development wording and neighbors when absent.
+  /** "Cook County": what a ZIP-prefix match is called. */
+  homeAreaLabel?: string;
+  /** "(youth centers)" / "(youth development)" after an NTEE code / group match. */
+  nteeLabel?: string;
+  nteeGroupLabel?: string;
+  /** NTEE major groups that are natural neighbors, with how close. */
+  relatedMajors?: Record<string, number>;
+  population?: CausePopulation;
 }
 
 /** CYC as the reference: youth centers (NTEE O20), ~$13.4M revenue, Chicago. */
@@ -49,33 +61,51 @@ export interface PeerScore {
 
 // NTEE major letters that are natural neighbors of youth development (O):
 // B education, P human services, N recreation/sports, S community improvement.
-const RELATED_MAJORS: Record<string, number> = { O: 0.75, B: 0.55, P: 0.5, N: 0.45, S: 0.35 };
+const RELATED_MAJORS: Record<string, number> = YOUTH_CAUSE.relatedMajors;
+
+/**
+ * The peer profile for any tenant: its own NTEE code, size, city, home-area
+ * ZIPs and cause vocabulary. For CYC this is CYC_PEER_PROFILE's values (plus
+ * the youth wording the scorer already defaulted to), so CYC's peers score
+ * exactly as before.
+ */
+export function peerProfileOf(t: TenantProfile): PeerProfile {
+  if (t.preset === 'cyc') return CYC_PEER_PROFILE;
+  return {
+    ntee: t.ntee, revenue: t.revenue, city: t.geo.city, state: t.geo.state,
+    cookCountyZipPrefixes: t.geo.zipPrefixes, keywords: t.cause.nameKeywords,
+    homeAreaLabel: t.geo.homeAreaLabel, nteeLabel: t.cause.nteeLabel, nteeGroupLabel: t.cause.nteeGroupLabel,
+    relatedMajors: t.cause.relatedMajors, population: t.cause.population,
+  };
+}
 
 export function scorePeer(c: PeerCandidate, p: PeerProfile = CYC_PEER_PROFILE): PeerScore {
   const reasons: string[] = [];
   const ntee = (c.ntee_code ?? '').toUpperCase().trim();
   const major = ntee[0] ?? '';
+  const related = p.relatedMajors ?? RELATED_MAJORS;
+  const pop = p.population ?? YOUTH_CAUSE.population;
 
   // ── Program (0.40) ──
   let program: number;
-  if (ntee && ntee === p.ntee) { program = 1; reasons.push(`Same NTEE code ${ntee} (youth centers)`); }
-  else if (major && major === p.ntee[0]) { program = 0.8; reasons.push(`Same NTEE group ${major} (youth development)`); }
-  else if (major && RELATED_MAJORS[major] != null) { program = RELATED_MAJORS[major]; reasons.push(`Related NTEE group ${major}`); }
+  if (ntee && ntee === p.ntee) { program = 1; reasons.push(`Same NTEE code ${ntee} (${p.nteeLabel ?? 'youth centers'})`); }
+  else if (major && major === p.ntee[0]) { program = 0.8; reasons.push(`Same NTEE group ${major} (${p.nteeGroupLabel ?? 'youth development'})`); }
+  else if (major && related[major] != null) { program = related[major]; reasons.push(`Related NTEE group ${major}`); }
   else program = ntee ? 0.15 : 0.3;
   if (p.keywords.test(c.name)) { program = Math.min(1, program + 0.15); reasons.push('Program vocabulary in name'); }
 
   // ── Geography (0.25) ──
   let geography: number;
   const city = (c.city ?? '').trim().toLowerCase();
-  if (city === p.city.toLowerCase()) { geography = 1; reasons.push(`Based in ${p.city}`); }
-  else if (p.cookCountyZipPrefixes.some(z => (c.zip ?? '').startsWith(z))) { geography = 0.9; reasons.push('Cook County'); }
-  else if ((c.state ?? 'IL').toUpperCase() === p.state) { geography = 0.5; reasons.push(`${p.state}, outside ${p.city}`); }
+  if (p.city && city === p.city.toLowerCase()) { geography = 1; reasons.push(`Based in ${p.city}`); }
+  else if (p.cookCountyZipPrefixes.some(z => (c.zip ?? '').startsWith(z))) { geography = 0.9; reasons.push(p.homeAreaLabel ?? 'Cook County'); }
+  else if (p.state && (c.state ?? p.state).toUpperCase() === p.state) { geography = 0.5; reasons.push(p.city ? `${p.state}, outside ${p.city}` : `Same state (${p.state})`); }
   else geography = 0.15;
 
   // ── Size (0.15) — revenue band closeness; unknown revenue is neutral ──
   let size: number;
   const rev = Number(c.revenue) || Number(c.total_assets) || 0;
-  if (!rev) size = 0.5;
+  if (!rev || !p.revenue) size = 0.5;
   else {
     const ratio = Math.min(rev, p.revenue) / Math.max(rev, p.revenue);
     size = ratio >= 0.33 ? 1 : ratio >= 0.1 ? 0.7 : ratio >= 0.02 ? 0.4 : 0.2;
@@ -85,9 +115,9 @@ export function scorePeer(c: PeerCandidate, p: PeerProfile = CYC_PEER_PROFILE): 
   // ── Population (0.20) ──
   let population: number;
   const cat = (c.peer_category ?? '').toLowerCase();
-  if (cat.includes('youth development')) { population = 1; reasons.push('Youth development category'); }
-  else if (cat.includes('children') || cat.includes('youth')) { population = 0.9; reasons.push('Children & youth services'); }
-  else if (/youth|children|child|teen|student|kids|boys|girls/i.test(c.name)) { population = 0.8; reasons.push('Serves young people (by name)'); }
+  if (cat.includes(pop.primary)) { population = 1; reasons.push(pop.primaryLabel); }
+  else if (pop.secondary.some(x => cat.includes(x))) { population = 0.9; reasons.push(pop.secondaryLabel); }
+  else if (pop.nameTerms.test(c.name)) { population = 0.8; reasons.push(pop.nameLabel); }
   else population = 0.3;
 
   const similarity = Math.round((0.4 * program + 0.25 * geography + 0.15 * size + 0.2 * population) * 1000) / 1000;
@@ -96,9 +126,11 @@ export function scorePeer(c: PeerCandidate, p: PeerProfile = CYC_PEER_PROFILE): 
 
 export interface PeerRefreshReport { scored: number; top: Array<{ name: string; similarity: number; reasons: string[] }>; withFunders: number }
 
-/** Re-score every peer row for the org and attach the funders known to fund each one. */
-export async function refreshPeerSimilarity(orgId: string, profile: PeerProfile = CYC_PEER_PROFILE): Promise<PeerRefreshReport> {
+/** Re-score every peer row for the org and attach the funders known to fund each one. Uses the org's own peer profile unless one is given. */
+export async function refreshPeerSimilarity(orgId: string, profileArg?: PeerProfile): Promise<PeerRefreshReport> {
   const db = createServerClient();
+  const tenant = await getTenantProfile(db, orgId);
+  const profile = profileArg ?? peerProfileOf(tenant);
   const rows: Array<{ id: string; organization_id: string; org: { name: string; ntee_code: string | null; city: string | null; state: string | null; ein: string | null } | null }> = [];
   for (let from = 0; ; from += 1000) {
     const { data, error } = await db.from('network_peer_orgs')
@@ -140,7 +172,7 @@ export async function refreshPeerSimilarity(orgId: string, profile: PeerProfile 
   for (const r of rows) {
     if (!r.org) continue;
     // The tenant is not its own peer (the workbook's peer sheet lists CYC too).
-    if (r.org.ein === '362344429') { await db.from('network_peer_orgs').delete().eq('id', r.id); continue; }
+    if ((tenant.ein && r.org.ein === tenant.ein) || (tenant.ownNodeId && r.organization_id === tenant.ownNodeId)) { await db.from('network_peer_orgs').delete().eq('id', r.id); continue; }
     const w = r.org.ein ? wb.get(r.org.ein) : undefined;
     const s = scorePeer({
       organization_id: r.organization_id, name: r.org.name, ntee_code: r.org.ntee_code,

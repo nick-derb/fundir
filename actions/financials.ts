@@ -1,6 +1,9 @@
 'use server';
 
 import { createServerClient } from '@/lib/supabase';
+import { requireOrgAccess } from '@/lib/org-access';
+import { clearTenantCache } from '@/lib/tenant/resolve';
+import { clearMatchProfileCache } from '@/lib/discovery/org-match-profile';
 import { fetch990, searchOrgByName, ProPublicaResult } from '@/lib/propublica';
 
 export interface SyncResult {
@@ -16,6 +19,7 @@ export interface SyncResult {
  * Called from the Settings page "Sync Financials" button.
  */
 export async function syncFinancials(orgCode: string): Promise<SyncResult> {
+  try { await requireOrgAccess(orgCode); } catch (e) { return { success: false, error: (e as Error).message }; }
   const supabase = createServerClient();
 
   // 1. Look up the org
@@ -79,6 +83,8 @@ export async function syncFinancials(orgCode: string): Promise<SyncResult> {
   if (updateError) {
     return { success: false, error: `DB update failed: ${updateError.message}` };
   }
+  // Revenue and EIN feed the organization's tenant and match profiles (size, own graph node).
+  clearTenantCache(org.id); clearMatchProfileCache(org.id);
 
   return {
     success: true,
@@ -94,6 +100,7 @@ export async function syncFinancials(orgCode: string): Promise<SyncResult> {
  * Also writes the resolved EIN back to the DB so future syncs work.
  */
 export async function syncFinancialsByEin(orgCode: string, ein: string): Promise<SyncResult> {
+  try { await requireOrgAccess(orgCode); } catch (e) { return { success: false, error: (e as Error).message }; }
   const supabase = createServerClient();
 
   const { data: org, error: orgError } = await supabase
@@ -134,6 +141,8 @@ export async function syncFinancialsByEin(orgCode: string, ein: string): Promise
   if (updateError) {
     return { success: false, error: `DB update failed: ${updateError.message}` };
   }
+  // Revenue and EIN feed the organization's tenant and match profiles (size, own graph node).
+  clearTenantCache(org.id); clearMatchProfileCache(org.id);
 
   return {
     success:      true,
@@ -147,6 +156,7 @@ export async function syncFinancialsByEin(orgCode: string, ein: string): Promise
  * Reads the stored 990 snapshot for an org — used by server components.
  */
 export async function getFinancialSnapshot(orgCode: string) {
+  await requireOrgAccess(orgCode);
   const supabase = createServerClient();
 
   const { data } = await supabase

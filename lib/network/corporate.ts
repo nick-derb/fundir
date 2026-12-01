@@ -11,6 +11,8 @@
 // Deterministic scoring; the only model use is structured extraction from a
 // public page, and every extracted fact carries the page URL.
 
+import { getTenantProfile } from '@/lib/tenant/resolve';
+import type { TenantProfile } from '@/lib/tenant/profile';
 import Anthropic from '@anthropic-ai/sdk';
 import { createServerClient } from '@/lib/supabase';
 import { ensureOrganization, ensureSource } from '@/lib/network/bridge';
@@ -63,6 +65,8 @@ export interface GivingProgram {
   geographic_scope: string | null;  // as stated: "Chicago", "national", "communities where we operate"
   chicago_named: boolean;           // the page explicitly names Chicago / Illinois
   youth_named: boolean;             // the page explicitly names youth / children / students
+  places_named?: string[];          // every city, state, region or neighborhood the page names (any tenant can test its own home area)
+  audiences_named?: string[];       // every population or program audience the page names (any tenant can test its own cause)
   application_path: string | null; // how a nonprofit applies / eligibility, as stated
   contact: string | null;           // public philanthropy/community contact (role or team, not personal)
   leadership: Array<{ name: string; title: string }>;  // named community-affairs / philanthropy leaders
@@ -78,6 +82,7 @@ Hard rules:
 - leadership: only people the page names with a community/philanthropy/foundation/CSR title. Professional info only.
 - named_recipients: only nonprofit organizations the page explicitly names as grantees, partners or beneficiaries.
 - contact: a public team/role/email address for giving inquiries if shown (no personal phone numbers).
+- places_named: every city, state, region or neighborhood the text names as a giving area, as written. audiences_named: every population or program audience it names (e.g. "youth", "seniors", "patients", "veterans"), as written.
 - Output strictly the JSON object requested. No prose.`;
 
 export async function extractGivingProgram(input: { company: string; url: string; text: string }): Promise<GivingProgram | null> {
@@ -85,7 +90,7 @@ export async function extractGivingProgram(input: { company: string; url: string
   const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
   const res = await client.messages.create({
     model: MODEL, max_tokens: 1400, temperature: 0, system: SYSTEM,
-    messages: [{ role: 'user', content: `Company: "${input.company}"\nPage: ${input.url}\n\nPAGE TEXT:\n"""\n${input.text}\n"""\n\nIf the page is not about this company's giving, return {"company": null}.\nOtherwise return JSON of the shape:\n{"company": string, "vehicles": [string], "focus_areas": [string], "geographic_scope": string|null, "chicago_named": boolean, "youth_named": boolean, "application_path": string|null, "contact": string|null, "leadership": [{"name": string, "title": string}], "named_recipients": [string], "gaps": [string]}` }],
+    messages: [{ role: 'user', content: `Company: "${input.company}"\nPage: ${input.url}\n\nPAGE TEXT:\n"""\n${input.text}\n"""\n\nIf the page is not about this company's giving, return {"company": null}.\nOtherwise return JSON of the shape:\n{"company": string, "vehicles": [string], "focus_areas": [string], "geographic_scope": string|null, "chicago_named": boolean, "youth_named": boolean, "places_named": [string], "audiences_named": [string], "application_path": string|null, "contact": string|null, "leadership": [{"name": string, "title": string}], "named_recipients": [string], "gaps": [string]}` }],
   });
   const text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map(b => b.text).join('\n');
   const json = text.match(/\{[\s\S]*\}/)?.[0];
@@ -98,6 +103,7 @@ export async function extractGivingProgram(input: { company: string; url: string
   return {
     company: clean(p.company), vehicles: arr(p.vehicles), focus_areas: arr(p.focus_areas),
     geographic_scope: s(p.geographic_scope), chicago_named: p.chicago_named === true, youth_named: p.youth_named === true,
+    places_named: arr(p.places_named, 20), audiences_named: arr(p.audiences_named, 20),
     application_path: s(p.application_path), contact: s(p.contact),
     leadership: (Array.isArray(p.leadership) ? p.leadership : []).flatMap((l: Record<string, unknown>) => { const name = s(l.name), title = s(l.title); return name && title ? [{ name, title }] : []; }).slice(0, 8),
     named_recipients: arr(p.named_recipients, 20), gaps: arr(p.gaps, 6),
@@ -177,15 +183,57 @@ export interface CorpSignals {
   program: GivingProgram | null;
 }
 
-export function scoreCorporate(s: CorpSignals): { score: number; fit: number; access: number; reasons: string[] } {
+/**
+ * Whose lens a company's giving page is read through. CYC's (the default)
+ * reads the stored Chicago / youth flags exactly as before; another tenant
+ * tests the page's named places and audiences against its own home area and
+ * cause.
+ */
+export interface CorpVoice {
+  short: string;
+  namesLocal: (p: GivingProgram) => boolean;
+  namesPrograms: (p: GivingProgram) => boolean;
+  focusOverlaps: (p: GivingProgram) => boolean;
+  localLabel: string;
+  programsLabel: string;
+  focusLabel: string;
+}
+
+export const CYC_CORP_VOICE: CorpVoice = {
+  short: 'CYC',
+  namesLocal: p => p.chicago_named,
+  namesPrograms: p => p.youth_named,
+  focusOverlaps: p => p.focus_areas.some(f => /workforce|financial|stem|entrepreneur|mobility/i.test(f)),
+  localLabel: 'Names Chicago/Illinois giving publicly',
+  programsLabel: 'Names youth/education programs publicly',
+  focusLabel: 'Focus overlaps CYC programs (workforce / financial / STEM)',
+};
+
+export function corpVoiceOf(t: TenantProfile): CorpVoice {
+  if (t.preset === 'cyc') return CYC_CORP_VOICE;
+  const { geo, cause } = t;
+  const chicago = geo.regionSlug === 'chicago-metro', youth = cause.key === 'youth';
+  const any = (xs: string[] | undefined, re: RegExp) => (xs ?? []).some(x => re.test(x));
+  return {
+    short: t.short,
+    namesLocal: p => (chicago && p.chicago_named) || any(p.places_named, geo.localTerms) || (!!p.geographic_scope && geo.localTerms.test(p.geographic_scope)),
+    namesPrograms: p => (youth && p.youth_named) || any(p.audiences_named, cause.populationTerms) || any(p.focus_areas, cause.populationTerms),
+    focusOverlaps: p => any(p.focus_areas, cause.programTerms),
+    localLabel: `Names ${geo.localLabel.replace(' / ', '/')} giving publicly`,
+    programsLabel: `Names ${cause.programLabel.replace(' / ', '/')} programs publicly`,
+    focusLabel: `Focus overlaps ${t.short} programs (${cause.programLabel})`,
+  };
+}
+
+export function scoreCorporate(s: CorpSignals, v: CorpVoice = CYC_CORP_VOICE): { score: number; fit: number; access: number; reasons: string[] } {
   const reasons: string[] = [];
   let fit = 0, access = 0;
-  if (s.peerEvents > 0) { fit += Math.min(20, 8 + s.peerEvents * 3); reasons.push(`${s.foundation?.name ?? 'Its foundation'} funds ${s.peerEvents} CYC peer grant${s.peerEvents === 1 ? '' : 's'} (IRS filings)`); }
-  if (s.program?.youth_named) { fit += 15; reasons.push('Names youth/education programs publicly'); }
-  if (s.program?.chicago_named) { fit += 15; reasons.push('Names Chicago/Illinois giving publicly'); }
-  if (s.program && (s.program.focus_areas.some(f => /workforce|financial|stem|entrepreneur|mobility/i.test(f)))) { fit += 10; reasons.push('Focus overlaps CYC programs (workforce / financial / STEM)'); }
-  if (s.fundedCyc) { fit += 10; reasons.push('Existing CYC relationship on record'); }
-  if (s.craOverlap) { fit += 8; reasons.push('CRA assessment area covers CYC'); }
+  if (s.peerEvents > 0) { fit += Math.min(20, 8 + s.peerEvents * 3); reasons.push(`${s.foundation?.name ?? 'Its foundation'} funds ${s.peerEvents} ${v.short} peer grant${s.peerEvents === 1 ? '' : 's'} (IRS filings)`); }
+  if (s.program && v.namesPrograms(s.program)) { fit += 15; reasons.push(v.programsLabel); }
+  if (s.program && v.namesLocal(s.program)) { fit += 15; reasons.push(v.localLabel); }
+  if (s.program && v.focusOverlaps(s.program)) { fit += 10; reasons.push(v.focusLabel); }
+  if (s.fundedCyc) { fit += 10; reasons.push(`Existing ${v.short} relationship on record`); }
+  if (s.craOverlap) { fit += 8; reasons.push(`CRA assessment area covers ${v.short}`); }
   if (s.program?.contact || s.program?.application_path) { access += 7; reasons.push('Public giving contact / application path'); }
   if (s.program?.leadership.length) { access += 5; reasons.push('Community-affairs leadership named'); }
   const cur = s.people.filter(p => p.current), past = s.people.filter(p => !p.current);
@@ -203,14 +251,14 @@ export function scoreCorporate(s: CorpSignals): { score: number; fit: number; ac
   return { score, fit, access, reasons };
 }
 
-export function describeCorporate(name: string, s: CorpSignals, r: ReturnType<typeof scoreCorporate>): string {
+export function describeCorporate(name: string, s: CorpSignals, r: ReturnType<typeof scoreCorporate>, short = 'CYC'): string {
   const who = s.people[0];
-  const path = who ? ` CYC ${who.board_role ? who.board_role.toLowerCase() : 'board member'} ${who.name} ${who.current ? 'currently works' : 'previously worked'} at ${name}${s.people.length > 1 ? ` (${s.people.length} CYC people in total)` : ''}.` : '';
+  const path = who ? ` ${short} ${who.board_role ? who.board_role.toLowerCase() : 'board member'} ${who.name} ${who.current ? 'currently works' : 'previously worked'} at ${name}${s.people.length > 1 ? ` (${s.people.length} ${short} people in total)` : ''}.` : '';
   const why = r.reasons.filter(x => !x.includes('at the company')).slice(0, 3).join('; ');
-  const fund = s.fundedCyc ? '' : ' No CYC funding relationship from the company is identified in available data.';
+  const fund = s.fundedCyc ? '' : ` No ${short} funding relationship from the company is identified in available data.`;
   const contacts = s.contacts ?? [];
   const bridged = contacts.find(c => c.pathTo);
-  const contactNote = contacts.length ? ` ${contacts.length} community / giving contact${contacts.length === 1 ? '' : 's'} at the company ${contacts.length === 1 ? 'is' : 'are'} on file${bridged ? `; ${bridged.name}${bridged.title ? ` (${bridged.title})` : ''} shares career history with CYC's ${bridged.pathTo}` : ''}.` : '';
+  const contactNote = contacts.length ? ` ${contacts.length} community / giving contact${contacts.length === 1 ? '' : 's'} at the company ${contacts.length === 1 ? 'is' : 'are'} on file${bridged ? `; ${bridged.name}${bridged.title ? ` (${bridged.title})` : ''} shares career history with ${short}'s ${bridged.pathTo}` : ''}.` : '';
   const ask = who ? `ask ${who.name} about the company's community giving` : bridged ? `ask ${bridged.pathTo} for an introduction to ${bridged.name}` : contacts[0] ? `approach ${contacts[0].name}${contacts[0].title ? ` (${contacts[0].title})` : ''} cold, citing the company's local giving` : 'approach the company\'s community-affairs team';
   return `${name} appears relevant${why ? ` because: ${why}` : ''}.${path}${contactNote}${fund} Potential path: ${ask}; no personal relationship with its philanthropy staff is asserted.`;
 }
@@ -218,7 +266,9 @@ export function describeCorporate(name: string, s: CorpSignals, r: ReturnType<ty
 export interface CorporateReport { corporations: number; withPeople: number; withFoundation: number; leads: number; insights: number; top: Array<{ name: string; score: number; confidence: string; wording: string }> }
 
 export async function computeCorporateLeads(db: Db, orgId: string, corporations: CorpRow[]): Promise<CorporateReport> {
-  const { data: cyc } = await db.from('network_organizations').select('id').eq('ein', '362344429').maybeSingle();
+  const T = await getTenantProfile(db, orgId);
+  const cyc = { id: T.ownNodeId };
+  const cv = corpVoiceOf(T);
   const { data: own } = await db.from('network_people').select('id, name, kind, board_role, organization_id').eq('org_id', orgId);
   const ownPeople = (own ?? []).filter(p => OWN_KINDS.has(p.kind as string));
   const ownIds = ownPeople.map(p => p.id as string);
@@ -262,11 +312,11 @@ export async function computeCorporateLeads(db: Db, orgId: string, corporations:
     };
     if (signals.people.length) withPeople++;
     if (fId) withFoundation++;
-    const r = scoreCorporate(signals);
+    const r = scoreCorporate(signals, cv);
     const contacts = signals.contacts ?? [];
     if ((r.score < 20 && !contacts.length) || (!signals.people.length && signals.peerEvents === 0 && !signals.fundedCyc && !contacts.length)) continue;   // nothing actionable (a scanned giving contact is always actionable)
     const confidence = signals.people.some(p => p.current) && (signals.peerEvents > 0 || signals.program) ? 'High' : signals.people.length || signals.peerEvents > 0 || contacts.some(x => x.pathTo) ? 'Medium' : 'Low';
-    const wording = describeCorporate(c.name, signals, r);
+    const wording = describeCorporate(c.name, signals, r, T.short);
     const via = signals.people[0] ?? (contacts.find(x => x.pathTo) ? ownPeople.find(p => p.name === contacts.find(x => x.pathTo)!.pathTo) : undefined);
     const { data: existing } = await db.from('network_leads').select('id').eq('org_id', orgId).eq('via_org', c.name.slice(0, 120)).is('person_id', null).eq('target_org_id', c.id).maybeSingle();
     const row = {
@@ -281,7 +331,7 @@ export async function computeCorporateLeads(db: Db, orgId: string, corporations:
     if (leadId) { leads++; written.add(c.id); }
     const { error } = await db.from('network_insights').insert({
       org_id: orgId, insight_type: 'Corporate Giving Opportunity', title: `${c.name}: corporate giving opportunity`, summary: wording,
-      path: [{ kind: 'org', id: null, label: 'CYC' }, ...(via ? [{ kind: 'person', id: via.id, label: via.name }] : []), { kind: 'org', id: c.id, label: c.name }, ...(fId ? [{ kind: 'org', id: fId, label: fNames.get(fId) ?? 'foundation' }] : [])],
+      path: [{ kind: 'org', id: null, label: T.short }, ...(via ? [{ kind: 'person', id: via.id, label: via.name }] : []), { kind: 'org', id: c.id, label: c.name }, ...(fId ? [{ kind: 'org', id: fId, label: fNames.get(fId) ?? 'foundation' }] : [])],
       score: r.score, confidence, evidence: { generator: GENERATOR, reasons: r.reasons, foundation_id: fId, program_source_id: (signals.program as unknown as { source_id?: string } | null)?.source_id ?? null }, lead_id: leadId ?? null,
     });
     if (!error) insights++;

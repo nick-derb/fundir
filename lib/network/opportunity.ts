@@ -10,13 +10,14 @@ import { createServerClient } from '@/lib/supabase';
 import { OWN_KINDS } from '@/lib/network/edges';
 import { normalizeOrgName } from '@/lib/network/normalize';
 import {
-  scoreLead, describeUntapped, PROGRAM_TERMS, POPULATION_TERMS, CHICAGO_TERMS, PROGRAM_OFFICER_TITLES,
+  scoreLead, describeUntapped, leadVoiceOf, PROGRAM_OFFICER_TITLES,
   type LeadSignals, type RelationshipSignal, type FundingSignal, type AccessSignal, type ScoreResult, type Verification,
 } from '@/lib/network/scoring';
+import { getTenantProfile, type ResolvedTenant } from '@/lib/tenant/resolve';
+import { CYC_TENANT } from '@/lib/tenant/profile';
 
 type Db = ReturnType<typeof createServerClient>;
 const UNTAPPED = 'untapped:v1';
-const CYC_EIN = '362344429';
 
 async function withRetry<T>(fn: () => PromiseLike<T>, tries = 4): Promise<T> {
   let last: unknown;
@@ -57,7 +58,10 @@ export interface TargetContext {
 }
 
 export interface SignalContext {
+  /** The tenant's own node in the graph ("us"); named before the engine served more than CYC. */
   cycOrgId: string | null;
+  /** Who "us" is: name, home geography, cause vocabulary, ask range. */
+  tenant: ResolvedTenant;
   ownIds: Set<string>;
   ownNames: Map<string, string>;
   peerSim: Map<string, number>;
@@ -70,8 +74,8 @@ export interface SignalContext {
 /** Load everything the scorer needs for a set of target organizations, in bulk. */
 export async function loadSignalContext(db: Db, orgId: string, targetIds: string[]): Promise<SignalContext> {
   const ids = [...new Set(targetIds)];
-  const { data: cyc } = await db.from('network_organizations').select('id').eq('ein', CYC_EIN).maybeSingle();
-  const cycOrgId = (cyc?.id as string | undefined) ?? null;
+  const tenant = await getTenantProfile(db, orgId);
+  const cycOrgId = tenant.ownNodeId;
 
   const { data: own } = await withRetry(() => db.from('network_people').select('id, name, kind, organization_id, source_id').eq('org_id', orgId));
   const ownRows = (own ?? []).filter(p => OWN_KINDS.has(p.kind as string));
@@ -185,24 +189,29 @@ export async function loadSignalContext(db: Db, orgId: string, targetIds: string
       contactCount: (contactsOf.get(id) ?? 0) + (fId ? contactsOf.get(fId) ?? 0 : 0),
     });
   }
-  return { cycOrgId, ownIds, ownNames, peerSim, peerNames, sourceTypes, targets, asOfYear: new Date().getFullYear() };
+  return { cycOrgId, tenant, ownIds, ownNames, peerSim, peerNames, sourceTypes, targets, asOfYear: new Date().getFullYear() };
 }
 
 const median = (xs: number[]) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); const m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
+/** Is a grant local to the tenant (stated geography, or the home city named in its purpose)? */
+export const isLocalGrant = (tenant: Pick<ResolvedTenant, 'geo'>, g: { geography: string | null; purpose: string | null }) =>
+  !!((g.geography && tenant.geo.localTerms.test(g.geography)) || (g.purpose && tenant.geo.purposeLocalTerms.test(g.purpose)));
+
 export function fundingSignal(ctx: SignalContext, t: TargetContext): FundingSignal {
+  const { cause } = ctx.tenant;
   const peerGrants = t.grants.filter(g => g.recipient_org_id && ctx.peerSim.has(g.recipient_org_id));
   const recipients = [...new Set(peerGrants.map(g => g.recipient_org_id as string))];
   const sims = recipients.map(r => ctx.peerSim.get(r) ?? 0);
-  const chicago = peerGrants.filter(g => (g.geography && CHICAGO_TERMS.test(g.geography)) || (g.purpose && /chicago/i.test(g.purpose))).length;
+  const chicago = peerGrants.filter(g => isLocalGrant(ctx.tenant, g)).length;
   const years = peerGrants.map(g => g.fiscal_year).filter((y): y is number => typeof y === 'number');
   const amounts = peerGrants.map(g => Number(g.amount)).filter(a => Number.isFinite(a) && a > 0);
   return {
     peerGrants: peerGrants.length, peerRecipients: recipients.length,
     avgSimilarity: sims.length ? sims.reduce((a, b) => a + b, 0) / sims.length : 0,
     chicagoShare: peerGrants.length ? chicago / peerGrants.length : 0,
-    programHits: peerGrants.filter(g => g.purpose && PROGRAM_TERMS.test(g.purpose)).length,
-    populationHits: peerGrants.filter(g => g.purpose && POPULATION_TERMS.test(g.purpose)).length,
+    programHits: peerGrants.filter(g => g.purpose && cause.programTerms.test(g.purpose)).length,
+    populationHits: peerGrants.filter(g => g.purpose && cause.populationTerms.test(g.purpose)).length,
     latestYear: years.length ? Math.max(...years) : null,
     medianAmount: median(amounts),
     fundedCyc: !!ctx.cycOrgId && t.grants.some(g => g.recipient_org_id === ctx.cycOrgId),
@@ -211,11 +220,12 @@ export function fundingSignal(ctx: SignalContext, t: TargetContext): FundingSign
   };
 }
 
-export function accessSignal(t: TargetContext): AccessSignal {
+export function accessSignal(t: TargetContext, tenant: Pick<ResolvedTenant, 'geo'> = CYC_TENANT): AccessSignal {
+  const geo = tenant.geo;
   const phil = (t.org.metadata?.philanthropy ?? null) as { contact?: string | null; application_path?: string | null; leadership?: unknown[] } | null;
   return {
     programOfficer: t.seatTitles.some(x => PROGRAM_OFFICER_TITLES.test(x)),
-    localPresence: (t.org.state ?? '').toUpperCase() === 'IL' || /chicago/i.test(t.org.city ?? ''),
+    localPresence: (!!geo.state && (t.org.state ?? '').toUpperCase() === geo.state) || geo.purposeLocalTerms.test(t.org.city ?? ''),
     publicContact: !!(phil?.contact || phil?.application_path),
     corporateLeadership: Array.isArray(phil?.leadership) && phil!.leadership!.length > 0,
     givingContacts: t.contactCount,
@@ -230,7 +240,7 @@ export function relationshipSignals(ctx: SignalContext, t: TargetContext, person
       const other = ctx.ownIds.has(e.source_person_id) ? e.target_person_id : e.source_person_id;
       if (personId && other !== personId) continue;
       const own = ctx.ownIds.has(e.source_person_id) ? e.source_person_id : e.target_person_id;
-      out.push({ type: e.relationship_type, verification: e.verification, confidence: Number(e.confidence), current: e.relationship_type === 'current_colleague' || t.currentPersonIds.has(other), edge_id: e.id, source_id: e.source_id, label: `${ctx.ownNames.get(own) ?? 'CYC person'} ↔ ${String(e.evidence?.summary ?? e.relationship_type)}` });
+      out.push({ type: e.relationship_type, verification: e.verification, confidence: Number(e.confidence), current: e.relationship_type === 'current_colleague' || t.currentPersonIds.has(other), edge_id: e.id, source_id: e.source_id, label: `${ctx.ownNames.get(own) ?? `${ctx.tenant.short} person`} ↔ ${String(e.evidence?.summary ?? e.relationship_type)}` });
     } else if (['existing_cyc_relationship', 'geographic_overlap'].includes(e.relationship_type)) {
       out.push({ type: e.relationship_type, verification: e.verification, confidence: Number(e.confidence), current: e.relationship_type === 'existing_cyc_relationship', edge_id: e.id, source_id: e.source_id });
     }
@@ -240,7 +250,7 @@ export function relationshipSignals(ctx: SignalContext, t: TargetContext, person
   if (!personId) {
     const best = new Map<string, { current: boolean; sourceId: string | null }>();
     for (const t2 of t.ownTies) { const cur = best.get(t2.personId); if (!cur || (t2.current && !cur.current)) best.set(t2.personId, { current: t2.current, sourceId: t2.sourceId }); }
-    for (const [pid, v] of best) out.push({ type: 'corporate_connection', verification: v.sourceId ? 'verified' : 'probable', confidence: 0.8, current: v.current, source_id: v.sourceId, label: `${ctx.ownNames.get(pid) ?? 'CYC person'} ${v.current ? 'works' : 'worked'} at ${t.org.name}` });
+    for (const [pid, v] of best) out.push({ type: 'corporate_connection', verification: v.sourceId ? 'verified' : 'probable', confidence: 0.8, current: v.current, source_id: v.sourceId, label: `${ctx.ownNames.get(pid) ?? `${ctx.tenant.short} person`} ${v.current ? 'works' : 'worked'} at ${t.org.name}` });
   }
   return out;
 }
@@ -251,7 +261,7 @@ export function signalsFor(ctx: SignalContext, t: TargetContext, personId: strin
   const types = new Set<string>();
   for (const r of relationships) if (r.source_id && ctx.sourceTypes.get(r.source_id)) types.add(ctx.sourceTypes.get(r.source_id)!);
   for (const g of t.grants) if (g.source_id && ctx.sourceTypes.get(g.source_id)) types.add(ctx.sourceTypes.get(g.source_id)!);
-  return { relationships, funding, access: accessSignal(t), sourceTypes: [...types], asOfYear: ctx.asOfYear };
+  return { relationships, funding, access: accessSignal(t, ctx.tenant), sourceTypes: [...types], asOfYear: ctx.asOfYear };
 }
 
 // ── Re-score every lead the same way ────────────────────────────────────────
@@ -283,7 +293,7 @@ export async function rescoreLeads(db: Db, orgId: string): Promise<{ scored: num
     if (!t) { skipped++; continue; }
     // A warm-path lead is scored on ITS trustee's ties; org-level leads on every tie to the target.
     const s = signalsFor(ctx, t, l.lead_type === 'organization' && l.person_id ? l.person_id : null);
-    const r = scoreLead(s);
+    const r = scoreLead(s, leadVoiceOf(ctx.tenant));
     const fb = feedbackAdjustments({ id: l.id, target_org_id: l.target_org_id, via_person_id: l.via_person_id, insight_type: l.insight_type, pipeline_status: l.pipeline_status as import('@/lib/network/pipeline').PipelineState }, feedback, { via: id => viaName.get(id) });
     if (fb.length) {
       r.breakdown.penalties.push(...fb);
@@ -311,8 +321,9 @@ export interface UntappedReport { candidates: number; leads: number; insights: n
 export async function generateUntappedFunders(db: Db, orgId: string, opts: { minPeers?: number; lookbackYears?: number } = {}): Promise<UntappedReport> {
   const minPeers = opts.minPeers ?? 2, lookback = opts.lookbackYears ?? 4;
   const asOf = new Date().getFullYear();
-  const { data: cyc } = await db.from('network_organizations').select('id').eq('ein', CYC_EIN).maybeSingle();
-  const cycId = (cyc?.id as string | undefined) ?? null;
+  const tenant = await getTenantProfile(db, orgId);
+  const cycId = tenant.ownNodeId;
+  const voice = leadVoiceOf(tenant);
 
   const peers = await pageAll<{ organization_id: string; similarity: number }>((a, b) => db.from('network_peer_orgs').select('organization_id, similarity').eq('org_id', orgId).order('id').range(a, b));
   const peerSim = new Map(peers.map(p => [p.organization_id, Number(p.similarity)]));
@@ -362,10 +373,10 @@ export async function generateUntappedFunders(db: Db, orgId: string, opts: { min
     const wording = describeUntapped({
       funder: names.get(c.id) ?? 'This funder', peerNames: recips.map(r => names.get(r) ?? 'a peer organization'),
       grants: c.grants.length, firstYear, latestYear, latestAmount: latest?.amount ? Number(latest.amount) : null,
-      chicagoShare: c.grants.filter(g => (g.geography && CHICAGO_TERMS.test(g.geography)) || (g.purpose && /chicago/i.test(g.purpose))).length / c.grants.length,
-      programHits: c.grants.filter(g => g.purpose && (PROGRAM_TERMS.test(g.purpose) || POPULATION_TERMS.test(g.purpose))).length,
+      chicagoShare: c.grants.filter(g => isLocalGrant(tenant, g)).length / c.grants.length,
+      programHits: c.grants.filter(g => g.purpose && (tenant.cause.programTerms.test(g.purpose) || tenant.cause.populationTerms.test(g.purpose))).length,
       path: pathFor.get(c.id) ?? null,
-    });
+    }, voice);
     const via = 'Peer funding pattern';
     const { data: existing } = await withRetry(() => db.from('network_leads').select('id, pipeline_status').eq('org_id', orgId).eq('via_org', via).is('person_id', null).eq('target_org_id', c.id).maybeSingle());
     const row = { org_id: orgId, lead_type: 'organization', person_id: null, via_person_id: null, target_org_id: c.id, via_org: via, reason: wording, insight_type: 'Untapped Funder', score_breakdown: { generator: UNTAPPED, peer_recipients: recips.length, grants: c.grants.length, grant_ids: c.grants.map(g => g.id).slice(0, 50) }, updated_at: new Date().toISOString() };
@@ -374,8 +385,8 @@ export async function generateUntappedFunders(db: Db, orgId: string, opts: { min
     else { const { data: ins, error } = await db.from('network_leads').insert(row).select('id').single(); if (error) continue; leadId = ins?.id as string | undefined; }
     if (leadId) leads++;
     const { error } = await db.from('network_insights').insert({
-      org_id: orgId, insight_type: 'Untapped Funder', title: `${names.get(c.id) ?? 'Funder'}: funds ${recips.length} CYC peers, no CYC funding identified`, summary: wording,
-      path: [{ kind: 'org', id: c.id, label: names.get(c.id) ?? 'Funder' }, ...recips.slice(0, 3).map(r => ({ kind: 'org', id: r, label: names.get(r) ?? 'peer' })), { kind: 'org', id: cycId, label: 'CYC' }],
+      org_id: orgId, insight_type: 'Untapped Funder', title: `${names.get(c.id) ?? 'Funder'}: funds ${recips.length} ${tenant.short} peers, no ${tenant.short} funding identified`, summary: wording,
+      path: [{ kind: 'org', id: c.id, label: names.get(c.id) ?? 'Funder' }, ...recips.slice(0, 3).map(r => ({ kind: 'org', id: r, label: names.get(r) ?? 'peer' })), { kind: 'org', id: cycId, label: tenant.short }],
       score: 0, confidence: 'Medium', evidence: { generator: UNTAPPED, grant_ids: c.grants.map(g => g.id).slice(0, 50), source_ids: [...new Set(c.grants.map(g => g.source_id).filter(Boolean))] }, lead_id: leadId ?? null,
     });
     if (!error) insights++;

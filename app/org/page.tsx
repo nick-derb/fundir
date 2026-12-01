@@ -7,6 +7,8 @@ import { redirect } from 'next/navigation';
 import { CYC_PROFILE } from '@/lib/cyc-profile';
 import { CYC_INCOME_STATEMENT, CYC_LIQUIDITY, CYC_BOARD, CYC_IMPACT } from '@/lib/cyc-live-data';
 import { OrgProfileView, type OrgFacet, type OrgKpi } from '@/components/org-profile/org-profile-view';
+import { CYC_ORG_CODE } from '@/lib/tenant/profile';
+import { OwnOrgProfile } from './own-profile';
 
 const M = (n: number) => '$' + (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
 const exact = (n: number) => (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US');
@@ -17,6 +19,9 @@ const row = (name: string, scope: string, value: string, period: string, source:
 export default async function OrgProfilePage() {
   const ctx = await getAuthContext();
   if (!ctx) redirect('/login');
+  // This page's facts below are CYC's own (its audited statements, impact report and board records).
+  // Every other organization sees what Fundir knows about it, from its own records.
+  if (ctx.orgCode !== CYC_ORG_CODE) return <OwnOrgProfile ctx={ctx} />;
 
   const db = createServerClient();
   const boardRes = await db.from('funder_board_members').select('foundation_name', { count: 'exact', head: false }).eq('org_id', ctx.orgId);

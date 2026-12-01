@@ -111,6 +111,8 @@ export interface ScoreBreakdown {
    * signal.
    */
   funder_affinity?: number;
+  /** Learned-mode organizations: what in their own grant history set the "historical" (track record) factor. */
+  trackRecordReasons?: string[];
   /** Per-factor evidence for the funder-affinity bullet renderer. */
   funderAffinityEvidence?: {
     peers_funded_count:    number;

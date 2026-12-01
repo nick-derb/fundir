@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { autoPinOrg } from '@/lib/tenant/pin';
 import { createServerClient } from '@/lib/supabase';
 
 interface RegisterBody {
@@ -161,6 +162,9 @@ export async function POST(req: NextRequest) {
   if (uoError) {
     console.error('[onboarding/register] user_organizations insert error:', uoError);
   }
+
+  // ── 6b. Region / segment from the record (Chicago-area youth orgs get CYC's region and segment config) ──
+  try { await autoPinOrg(supabase, org.id as string); } catch (e) { console.error('[onboarding/register] auto-pin failed:', e); }
 
   // ── 7. Increment DB code usage ─────────────────────────────────────────────
   if (dbCodeId !== null) {

@@ -88,7 +88,7 @@ export function TargetsPanel({ onClose, onFinished, onOpenPeople, onOpenLead, re
       </div>
       <div style={{ flex: 1, overflowY: 'auto', padding: '18px 20px 40px' }}>
         <h2 className="fd-display" style={{ fontSize: '1.5rem', margin: '0 0 6px' }}>Companies to find contacts at</h2>
-        <p className="fd-caption" style={{ color: 'var(--text-secondary)', margin: '0 0 16px' }}>Grocers, retailers and Chicago brands <OrgShort /> wants a door into, whether or not a board member ever worked there. Each company is searched once for community-affairs, giving and local-leadership people; the ones kept are read, linked to <OrgPossessive /> own people where they share history, and scored as Corporate Giving Opportunity leads.</p>
+        <p className="fd-caption" style={{ color: 'var(--text-secondary)', margin: '0 0 16px' }}>Grocers, retailers and {s && !s.starter.length ? 'local' : 'Chicago'} brands <OrgShort /> wants a door into, whether or not a board member ever worked there. Each company is searched once for community-affairs, giving and local-leadership people; the ones kept are read, linked to <OrgPossessive /> own people where they share history, and scored as Corporate Giving Opportunity leads.</p>
         {error && <p className="fd-caption" style={{ color: 'var(--critical)', margin: '0 0 12px' }}>{error}</p>}
 
         {s && (
@@ -130,15 +130,16 @@ export function TargetsPanel({ onClose, onFinished, onOpenPeople, onOpenLead, re
           </select>
           <button type="submit" className="fd-btn" disabled={readOnly || running || busy || !name.trim()}><Plus style={{ width: 12, height: 12 }} />Add</button>
         </form>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+        {/* The starter list is regional (Chicago-area brands); an organization elsewhere adds its own companies. */}
+        {(!s || s.starter.length > 0) && <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
           <button type="button" className="fd-btn" style={{ height: 28 }} onClick={() => act({ action: 'seed' })} disabled={readOnly || running || busy}><Sparkles style={{ width: 12, height: 12 }} />Use the Chicago starter list</button>
           <span className="fd-caption" style={{ color: 'var(--text-tertiary)' }}>{s ? `${s.starter.length} grocers, retailers and Chicago brands` : ''}</span>
-        </div>
+        </div>}
 
         {/* list */}
         <div className="fd-card" style={{ overflow: 'hidden' }}>
           {!s && <p className="fd-caption" style={{ padding: 14, margin: 0, color: 'var(--text-tertiary)' }}>Loading…</p>}
-          {s && s.targets.length === 0 && <p className="fd-caption" style={{ padding: '22px 14px', margin: 0, textAlign: 'center', color: 'var(--text-tertiary)' }}>No companies yet. Add one, or load the starter list.</p>}
+          {s && s.targets.length === 0 && <p className="fd-caption" style={{ padding: '22px 14px', margin: 0, textAlign: 'center', color: 'var(--text-tertiary)' }}>No companies yet. Add one{s.starter.length ? ', or load the starter list' : ''}.</p>}
           {s?.targets.map((t: TargetRow) => (
             <div key={t.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 12px', borderBottom: '1px solid var(--border-hairline)' }}>
               <div style={{ minWidth: 0, flex: 1 }}>
