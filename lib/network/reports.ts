@@ -4,12 +4,12 @@
 // velocity, and the refresh ledger. Grant-pipeline cards from match_results
 // appear only when that data actually exists for the org.
 
+import { unstable_cache } from 'next/cache';
 import { createServerClient } from '@/lib/supabase';
 import { OWN_KINDS } from '@/lib/network/edges';
 import { OPEN_STATES, IN_MOTION, daysUntil, STATUS_LABEL_PLAIN } from '@/lib/network/pipeline';
 
 type Db = ReturnType<typeof createServerClient>;
-const CYC_EIN = '362344429';
 const chunks = <T,>(arr: T[], n: number): T[][] => { const o: T[][] = []; for (let i = 0; i < arr.length; i += n) o.push(arr.slice(i, i + n)); return o; };
 /** PostgREST caps unbounded selects at 1,000 rows — page every table that can exceed it. */
 async function pageAll<T>(q: (from: number, to: number) => PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>): Promise<T[]> {
@@ -34,18 +34,35 @@ export interface ReportsIntel {
   grants: { submitted: number; awarded: number; win_rate: number; awarded_value: number } | null;
 }
 
+/**
+ * The ledger's two whole-database figures (sources on file, grant events with
+ * a cited source). They are the same for every organization and only move when
+ * a refresh run adds rows, so they are counted at most every ten minutes
+ * rather than on every visit; counting the grants table is the slowest read
+ * on this page.
+ */
+async function countLedgerTotals(): Promise<{ sources: number; cited: number }> {
+  const db = createServerClient();
+  const [src, cited] = await Promise.all([
+    db.from('network_sources').select('id', { count: 'exact', head: true }),
+    db.from('grants_made').select('id', { count: 'exact', head: true }).not('source_url', 'is', null),
+  ]);
+  // Throwing keeps a failed count out of the cache.
+  if (src.error || cited.error) throw new Error((src.error ?? cited.error)!.message);
+  return { sources: src.count ?? 0, cited: cited.count ?? 0 };
+}
+const ledgerTotals = unstable_cache(countLedgerTotals, ['reports-ledger-totals-v1'], { revalidate: 600 });
+
 export async function buildReportsIntel(db: Db, orgId: string): Promise<ReportsIntel> {
-  const { data: cyc } = await db.from('network_organizations').select('id').eq('ein', CYC_EIN).maybeSingle();
-  const cycId = (cyc?.id as string | undefined) ?? null;
-  const [{ data: leads }, { data: own }, relCounts, { data: runs }, peers, { count: srcCount }, { count: citedCount }, { data: actions }, { data: mr }] = await Promise.all([
+  const [{ data: leads }, { data: own }, relCounts, { data: runs }, peers, totals, { data: actions }, { data: mr }] = await Promise.all([
     db.from('network_leads').select('id, insight_type, pipeline_status, opportunity_score, evidence_confidence, explanation, via_person_id, target_org_id, owner, next_action_date, updated_at, target:network_organizations!network_leads_target_org_id_fkey(id, name)').eq('org_id', orgId),
     db.from('network_people').select('id, name, kind, board_role, linkedin_url, enriched_at').eq('org_id', orgId),
     // Grades are three numbers, not 3,500 rows: ask the database to count them.
     Promise.all((['verified', 'probable', 'inferred'] as const).map(v => db.from('network_relationships').select('id', { count: 'exact', head: true }).eq('org_id', orgId).eq('verification', v).then(r => [v, r.count ?? 0] as const))),
     db.from('network_refresh_runs').select('started_at, api_calls, rapidapi_credits, claude_micro_cents, status, notes').eq('org_id', orgId).order('started_at', { ascending: false }).limit(200),
     pageAll<{ organization_id: string }>((a, b) => db.from('network_peer_orgs').select('organization_id').eq('org_id', orgId).order('id').range(a, b)),
-    db.from('network_sources').select('id', { count: 'exact', head: true }),
-    db.from('grants_made').select('id', { count: 'exact', head: true }).not('source_url', 'is', null),
+    // Outside a Next request (scripts/smoke-reports.ts) there is no cache: count directly.
+    ledgerTotals().catch(() => countLedgerTotals()).catch(() => ({ sources: 0, cited: 0 })),
     db.from('network_actions').select('lead_id, status, created_at').eq('org_id', orgId).in('action', ['status_change', 'dismiss', 'outcome']).order('created_at', { ascending: false }).limit(5000),
     db.from('match_results').select('pipeline_stage, grant:grant_opportunities(extracted_fields)').eq('org_id', orgId).in('pipeline_stage', ['submitted', 'awarded', 'rejected']).limit(2000),
   ]);
@@ -129,7 +146,7 @@ export async function buildReportsIntel(db: Db, orgId: string): Promise<ReportsI
     runs: R.length, api_calls: R.reduce((n, r) => n + (Number(r.api_calls) || 0), 0), credits: R.reduce((n, r) => n + (Number(r.rapidapi_credits) || 0), 0),
     claude_usd: R.reduce((n, r) => n + (Number(r.claude_micro_cents) || 0), 0) / 1_000_000,
     last_run: (R[0]?.started_at as string | undefined) ?? null, last_snapshot: (R.find(r => /snapshot/i.test(String(r.notes ?? '')))?.started_at as string | undefined) ?? null,
-    events_cited: citedCount ?? 0, sources: srcCount ?? 0,
+    events_cited: totals.cited, sources: totals.sources,
   };
 
   // ── Instrumentl-derived grant pipeline, only when it exists (fetched in the opening batch) ──

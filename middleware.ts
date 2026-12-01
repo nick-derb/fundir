@@ -2,6 +2,7 @@ import { createServerClient } from '@supabase/ssr';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import type { CookieOptions } from '@supabase/ssr';
+import { isInAppFetch } from '@/lib/in-app-fetch';
 
 const PROTECTED   = ['/dashboard', '/discover', '/pipeline', '/settings', '/grant', '/financials', '/calendar', '/reports', '/org', '/foundations', '/welcome', '/prospecting', '/cultivation', '/connections', '/applications'];
 const ADMIN_ONLY  = ['/admin'];
@@ -75,29 +76,41 @@ export async function middleware(request: NextRequest) {
     return response;
   }
 
-  if (isProtected) {
-    if (!session) {
-      return NextResponse.redirect(new URL('/login', request.url));
-    }
-
-    // Authenticated, but does the user have a tenant membership?
-    // If not, route to /access-denied (not /login — that would loop).
-    const userId = session.user.id;
-    const { data: membership } = await supabase
+  // Authenticated, but does the user have a tenant membership? If not, route
+  // to /access-denied (not /login — that would loop).
+  const hasMembership = async (userId: string) => {
+    const { data } = await supabase
       .from('user_organizations')
       .select('org_id')
       .eq('user_id', userId)
       .limit(1)
       .maybeSingle();
+    return !!data;
+  };
+  const deny = (email: string | undefined) => {
+    const denyUrl = new URL('/access-denied', request.url);
+    if (email) denyUrl.searchParams.set('email', email);
+    return NextResponse.redirect(denyUrl);
+  };
 
-    if (!membership) {
-      const denyUrl = new URL('/access-denied', request.url);
-      if (session.user.email) denyUrl.searchParams.set('email', session.user.email);
-      return NextResponse.redirect(denyUrl);
+  if (isProtected) {
+    if (!session) {
+      return NextResponse.redirect(new URL('/login', request.url));
+    }
+
+    // The membership lookup is a database round trip, so it runs when a page
+    // is opened or reloaded, not on every click inside the app (or every link
+    // prefetch). This check only chooses where to send someone without an
+    // organization; access itself is enforced by every page, whose
+    // getAuthContext() finds no organization and sends them to /login, where
+    // the check below routes them to /access-denied.
+    if (!isInAppFetch(request.headers) && !(await hasMembership(session.user.id))) {
+      return deny(session.user.email);
     }
   }
 
   if (isAuthRoute && session) {
+    if (!(await hasMembership(session.user.id))) return deny(session.user.email);
     return NextResponse.redirect(new URL('/dashboard', request.url));
   }
 

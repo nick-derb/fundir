@@ -109,11 +109,24 @@ function shapeLead(l: RawLead, own = 'our'): LeadRow {
   };
 }
 
+/**
+ * The lookups that label lead rows: the tenant's short name, this year's grant
+ * report and the known-funder record. None depend on the leads, so they start
+ * alongside the leads query instead of one after another once it returns.
+ * The two enrichments resolve to null on failure: a label must never fail the list.
+ */
+function leadLabels(db: Db, orgId: string) {
+  return {
+    own: ownLabel(db, orgId),
+    report: loadReport(db, orgId, fiscalYearOf(new Date())).catch(() => null),
+    known: listKnownFunders(db, orgId).then(knownIndex).catch(() => null),
+  };
+}
+type Report = Awaited<ReturnType<typeof loadReport>>;
+
 /** Tag leads whose funder has an application in this fiscal year's grant report. */
-async function attachGrant(db: Db, orgId: string, rows: LeadRow[]): Promise<void> {
-  let report: Awaited<ReturnType<typeof loadReport>>;
-  try { report = await loadReport(db, orgId, fiscalYearOf(new Date())); } catch { return; }
-  if (!report.rows.length) return;
+function attachGrant(rows: LeadRow[], report: Report | null): void {
+  if (!report?.rows.length) return;
   const byOrg = new Map<string, (typeof report.rows)[number]>(), byName = new Map<string, (typeof report.rows)[number]>(), byLoose = new Map<string, (typeof report.rows)[number][]>();
   for (const r of report.rows) { if (r.network_org_id) byOrg.set(r.network_org_id, r); byName.set(r.normalized, r); const k = looseFunderKey(r.normalized); if (k) (byLoose.get(k) ?? byLoose.set(k, []).get(k)!).push(r); }
   for (const l of rows) {
@@ -131,11 +144,10 @@ async function attachGrant(db: Db, orgId: string, rows: LeadRow[]): Promise<void
  * type, rail and one-line thesis are rewritten: a past funder reads as a lapsed
  * funder worth re-engaging, a current one as a relationship to steward.
  */
-async function attachKnown(db: Db, orgId: string, rows: LeadRow[], own: string): Promise<void> {
+function attachKnown(rows: LeadRow[], own: string, report: Report | null, lookup: ReturnType<typeof knownIndex> | null): void {
   if (!rows.some(r => r.target)) return;
-  await attachGrant(db, orgId, rows);
-  let lookup: ReturnType<typeof knownIndex>;
-  try { lookup = knownIndex(await listKnownFunders(db, orgId)); } catch { return; } // the label is an enrichment; never fail the list on it
+  attachGrant(rows, report);
+  if (!lookup) return; // the label is an enrichment; never fail the list on it
   for (const r of rows) {
     const k = lookup(r.target);
     if (!k) continue;
@@ -167,11 +179,17 @@ async function attachContacts(db: Db, orgId: string, rows: LeadRow[]): Promise<v
 }
 
 export async function listLeads(db: Db, orgId: string): Promise<LeadRow[]> {
-  const { data, error } = await db.from('network_leads').select(LEAD_SELECT).eq('org_id', orgId).order('opportunity_score', { ascending: false, nullsFirst: false }).limit(500);
+  const labels = leadLabels(db, orgId);
+  const [{ data, error }, own] = await Promise.all([
+    db.from('network_leads').select(LEAD_SELECT).eq('org_id', orgId).order('opportunity_score', { ascending: false, nullsFirst: false }).limit(500),
+    labels.own,
+  ]);
   if (error) throw new Error(`leads: ${error.message}`);
-  const own = await ownLabel(db, orgId);
   const rows = ((data ?? []) as unknown as RawLead[]).map(l => shapeLead(l, own));
-  await Promise.all([attachContacts(db, orgId, rows), attachKnown(db, orgId, rows, own)]);
+  await Promise.all([
+    attachContacts(db, orgId, rows),
+    Promise.all([labels.report, labels.known]).then(([report, known]) => attachKnown(rows, own, report, known)),
+  ]);
   return rows;
 }
 
@@ -197,13 +215,19 @@ export interface LeadDetail extends LeadRow {
 }
 
 export async function getLeadDetail(db: Db, orgId: string, id: string): Promise<LeadDetail | null> {
-  const { data, error } = await db.from('network_leads').select(LEAD_SELECT).eq('org_id', orgId).eq('id', id).maybeSingle();
+  const labels = leadLabels(db, orgId);
+  const [{ data, error }, own] = await Promise.all([
+    db.from('network_leads').select(LEAD_SELECT).eq('org_id', orgId).eq('id', id).maybeSingle(),
+    labels.own,
+  ]);
   if (error) throw new Error(`lead: ${error.message}`);
   if (!data) return null;
   const raw = data as unknown as RawLead;
-  const own = await ownLabel(db, orgId);
   const row = shapeLead(raw, own);
-  await Promise.all([attachContacts(db, orgId, [row]), attachKnown(db, orgId, [row], own)]);
+  await Promise.all([
+    attachContacts(db, orgId, [row]),
+    Promise.all([labels.report, labels.known]).then(([report, known]) => attachKnown([row], own, report, known)),
+  ]);
   const INS = 'id, insight_type, title, summary, score, confidence, lead_id';
   const [{ data: actions }, { data: byLead }, { data: byPath }, contact_list] = await Promise.all([
     db.from('network_actions').select('id, action, status, notes, actor, created_at').eq('lead_id', id).order('created_at', { ascending: false }).limit(50),

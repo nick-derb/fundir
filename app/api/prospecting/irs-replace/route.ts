@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { revalidateTag } from 'next/cache';
 import { getAuthContext } from '@/lib/auth-context';
 import { createServerClient } from '@/lib/supabase';
 import { pickBmfFields } from '@/lib/prospecting/irs-bmf';
+import { BMF_SHEET_TAG } from '@/lib/prospecting/bmf-sheet';
 
 // Replace the IRS Business Master File sheet (Prospecting → "Replace IRS
 // data"). The browser parses the dropped file and drives a small state
@@ -103,6 +105,8 @@ export async function POST(req: NextRequest) {
         }
         const { data, error } = await db.rpc('irs_bmf_apply', { p_run: run.id });
         if (error) throw new Error(error.message);
+        // The eo_il sheet is cached for everyone: expire it now so the new file shows at once.
+        revalidateTag(BMF_SHEET_TAG, { expire: 0 });
         return NextResponse.json({ applied: true, ...(data as Record<string, number>) });
       }
 

@@ -4,6 +4,7 @@ import { createServerClient } from '@/lib/supabase';
 import { AppShell } from '@/components/app-shell';
 import { ProspectingView, type Sheet, type InstrumentlSummary } from '@/components/prospecting/prospecting-view';
 import { orgShortName } from '@/lib/org-label';
+import { getBmfSheet } from '@/lib/prospecting/bmf-sheet';
 
 export const dynamic = 'force-dynamic';
 
@@ -30,7 +31,8 @@ export default async function ProspectingPage() {
     db.from('cyc_funder_prospects').select('ein, name, funder_type, city, zip, total_assets, ntee_code, files_990pf', { count: 'exact' }).eq('org_id', org).eq('list_source', 'chicago_metro_funders').order('total_assets', { ascending: false }).limit(ROW_LIMIT),
     db.from('cyc_peer_orgs').select('ein, name, peer_category, ntee_code, city, total_assets, revenue, same_ntee_as_cyc', { count: 'exact' }).eq('org_id', org).order('total_assets', { ascending: false }).limit(ROW_LIMIT),
     db.from('cyc_funder_prospects').select('ein, name, funder_type, city, zip, total_assets, ntee_code, files_990pf', { count: 'exact' }).eq('org_id', org).eq('list_source', 'funder_prospects').order('total_assets', { ascending: false }).limit(ROW_LIMIT),
-    db.from('irs_bmf_il').select('ein, name, ico, street, city, state, zip, subsection', { count: 'exact' }).order('asset_amt', { ascending: false, nullsFirst: false }).limit(ROW_LIMIT),
+    // Shared by every organization and cached (see lib/prospecting/bmf-sheet).
+    getBmfSheet(ROW_LIMIT).catch(() => ({ rows: [], count: 0 })),
     db.from('cyc_grant_submissions').select('project, status, outcome').eq('org_id', org),
   ]);
 
@@ -84,7 +86,7 @@ export default async function ProspectingPage() {
       note: 'The raw IL exempt-organization file, cleaned. Every other sheet derives from it.',
       cols: ['EIN', 'NAME', 'ICO', 'STREET', 'CITY', 'STATE', 'ZIP', 'SUBSECTION'],
       lock: 'all',
-      rows: (bmf.data ?? []).map(r => [s(r.ein), s(r.name), s(r.ico), s(r.street), s(r.city), s(r.state), s(r.zip), s(r.subsection)]),
+      rows: bmf.rows.map(r => [s(r.ein), s(r.name), s(r.ico), s(r.street), s(r.city), s(r.state), s(r.zip), s(r.subsection)]),
     },
   ];
 
