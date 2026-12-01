@@ -3,6 +3,7 @@
   "buildCommand": "pnpm build",
   "installCommand": "pnpm install",
   "outputDirectory": ".next",
+  "regions": ["pdx1"],
   "crons": [
     {
       "path": "/api/cron/refresh-corpus",
