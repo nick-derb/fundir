@@ -8,7 +8,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { Info, X, ArrowRight } from 'lucide-react';
+import { Info, X, ArrowRight, RotateCcw } from 'lucide-react';
 
 const CSS = `
 .pv-bar{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:70;display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;
@@ -31,9 +31,11 @@ const CSS = `
 @media (max-width:760px){.pv-bar{bottom:72px}.pv-panel{bottom:136px}.pv-who{max-width:180px}}
 `;
 
-export function PreviewFrame({ orgName, shortName, view, base, contactHref, expires, facts, children }: {
+export function PreviewFrame({ orgName, shortName, view, base, contactHref, expires, facts, replayable = false, children }: {
   orgName: string;
   shortName: string;
+  /** The workspace opens with a full-screen opening that can be played again. */
+  replayable?: boolean;
   view: 'day-one' | 'sample';
   /** The preview's own path, for the view switch. */
   base: string;
@@ -82,6 +84,12 @@ export function PreviewFrame({ orgName, shortName, view, base, contactHref, expi
           <Link href={`${base}?view=sample`} aria-current={view === 'sample' ? 'page' : undefined} scroll={false}>A few weeks in</Link>
         </nav>
         {view === 'sample' && <span className="fd-tag" data-tone="warning">Sample data</span>}
+        {replayable && (
+          <button type="button" className="pv-icon" aria-label="Replay the opening" title="Replay the opening"
+            onClick={() => window.dispatchEvent(new Event('fundir:replay-opening'))}>
+            <RotateCcw style={{ width: 14, height: 14 }} />
+          </button>
+        )}
         <button type="button" className="pv-icon" aria-label={about ? 'Close details' : 'About this preview'} aria-expanded={about} onClick={() => setAbout(a => !a)}>
           {about ? <X style={{ width: 14, height: 14 }} /> : <Info style={{ width: 14, height: 14 }} />}
         </button>

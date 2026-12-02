@@ -322,6 +322,7 @@ export function AppShell({
                 <img
                   src={orgLogoUrl}
                   alt={orgName}
+                  data-org-logo=""
                   className="w-6 h-6 rounded-sm bg-surface object-contain flex-shrink-0"
                 />
               ) : (

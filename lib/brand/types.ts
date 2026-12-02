@@ -48,6 +48,11 @@ export type HeroConfig =
       dots?: number;
       /** false: no city map; the city's flag forms on its own and turns into the logo. Default true. */
       map?: boolean;
+      /**
+       * true: play as a full-screen opening, once per session, whose mark then flies into its place
+       * in the sidebar as the dashboard appears, instead of a card on the dashboard.
+       */
+      dock?: boolean;
       /** Read to screen readers with the organization's name; never drawn (the hero's only text is the logo). */
       tagline?: string;
     };
@@ -101,6 +106,7 @@ export function parseBrand(raw: unknown): TenantBrand | null {
       sites: Math.max(0, Math.min(400, Math.round(isNum(h.sites) ? h.sites : 0))),
       ...(isNum(h.dots) ? { dots: Math.max(0, Math.min(400, Math.round(h.dots))) } : {}),
       ...(typeof h.map === 'boolean' ? { map: h.map } : {}),
+      ...(typeof h.dock === 'boolean' ? { dock: h.dock } : {}),
       ...(isStr(h.tagline) ? { tagline: h.tagline } : {}),
     };
   }

@@ -19,7 +19,7 @@
    reduced-motion users and the server render see the finished picture.
 ================================================================== */
 
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { accentsOf, type BrandLogo, type HeroConfig, type TenantBrand } from '@/lib/brand/types';
 import { MAP_H, MAP_W, motifFor } from '@/lib/brand/cities';
 import { layoutSites } from '@/lib/brand/sites';
@@ -123,6 +123,7 @@ function buildCss(id: string, logo: BrandLogo | undefined, pieceTargets: Array<{
   return `
 ${p}{position:relative;width:100%;background:${PAPER};border:1px solid ${RULE};border-radius:8px;overflow:hidden}
 ${p} svg{display:block;width:100%;height:auto}
+${p}.bare{background:transparent;border:0;border-radius:0}
 ${p} text{font-family:var(--font-display,'Instrument Serif',Georgia,serif)}
 ${p} .tf{transform-box:view-box;transform-origin:0 0}
 ${p} .fb{transform-box:fill-box;transform-origin:center}
@@ -190,22 +191,32 @@ ${p} .replay:focus-visible{outline:2px solid ${FUNDIR};outline-offset:2px}
 `;
 }
 
-export function AssembleHero({ brand, orgName, seed, storageKey }: {
+export function AssembleHero({ brand, orgName, seed, storageKey, bare = false, autoplay = false, onDone }: {
   brand: TenantBrand & { hero: AssembleConfig };
   orgName: string;
   /** Fixes where the sites land (stable per organization). */
   seed: string;
   storageKey: string;
+  /** No card around it (the full-screen opening supplies the stage). */
+  bare?: boolean;
+  /** Play from the first paint, with no once-per-session check (the caller decides). */
+  autoplay?: boolean;
+  /** Called once every animation in the sequence has finished. */
+  onDone?: () => void;
 }) {
   const cfg = brand.hero;
   const logo = brand.logo;
   const rawId = useId();
   const id = rawId.replace(/[^a-zA-Z0-9]/g, '');
-  const [run, setRun] = useState(false);
+  const [run, setRun] = useState(autoplay);
   const [nonce, setNonce] = useState(0);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const doneRef = useRef(onDone);
+  useEffect(() => { doneRef.current = onDone; }, [onDone]);
 
   // Decide on the client only (the server renders the rest state): play once per session, from the next frame.
   useEffect(() => {
+    if (autoplay) return;
     let played = false;
     try { played = sessionStorage.getItem(storageKey) === '1'; } catch { /* private mode */ }
     if (played) return;
@@ -214,7 +225,23 @@ export function AssembleHero({ brand, orgName, seed, storageKey }: {
       setRun(true);
     });
     return () => cancelAnimationFrame(f);
-  }, [storageKey]);
+  }, [storageKey, autoplay]);
+
+  // Report the end of the sequence. It may have started before this code ran (an autoplayed opening
+  // starts with the page), so measure what is left of the running animations rather than assume.
+  useEffect(() => {
+    if (!run || !doneRef.current) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const f = requestAnimationFrame(() => {
+      const anims = rootRef.current?.getAnimations?.({ subtree: true }) ?? [];
+      const left = anims.reduce((m, a) => {
+        const end = Number(a.effect?.getComputedTiming().endTime ?? 0), now = Number(a.currentTime ?? 0);
+        return Math.max(m, end - now);
+      }, 0);
+      timer = setTimeout(() => doneRef.current?.(), Math.max(0, left) + 30);
+    });
+    return () => { cancelAnimationFrame(f); if (timer) clearTimeout(timer); };
+  }, [run, nonce]);
 
   const mapped = cfg.map !== false;
   const g = useMemo(() => geometry(mapped, logo), [mapped, logo]);
@@ -251,7 +278,7 @@ export function AssembleHero({ brand, orgName, seed, storageKey }: {
 
 
   return (
-    <div className={`ah-${id}${run ? ' animate' : ''}`}>
+    <div ref={rootRef} className={`ah-${id}${run ? ' animate' : ''}${bare ? ' bare' : ''}`}>
       <style dangerouslySetInnerHTML={{ __html: css }} />
       <svg key={nonce} viewBox={`0 0 ${VW} ${g.vh}`} role="img" aria-label={label}>
         <defs>
@@ -343,7 +370,7 @@ export function AssembleHero({ brand, orgName, seed, storageKey }: {
         {/* Without a logo on file, the name stands in, set like the dashboard's headings. */}
         {!logo && <text className="rest" x={mapped ? g.lx : VW / 2} y={g.vh / 2 + 18} textAnchor={mapped ? 'start' : 'middle'} fontSize="52" fill={INK} letterSpacing="-0.9" style={v('--d', t(b.wipe))}>{orgName}</text>}
       </svg>
-      <button type="button" className="replay" onClick={() => { setRun(true); setNonce(n => n + 1); }}>Replay</button>
+      {!bare && <button type="button" className="replay" onClick={() => { setRun(true); setNonce(n => n + 1); }}>Replay</button>}
     </div>
   );
 }

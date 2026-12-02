@@ -14,6 +14,7 @@ import { readBriefSeen, SEEN_COOKIE } from '@/lib/brief-seen';
 import { loadReport, summarizeReport, fiscalYearOf } from '@/lib/grant-report';
 import { brandFor } from '@/lib/brand/resolve';
 import { brandIconSrc } from '@/lib/brand/icon';
+import { openingCookieName } from '@/lib/brand/opening';
 import { workspaceSetup } from '@/lib/setup-steps';
 
 const FY_MONTHS = ['Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun'];
@@ -217,7 +218,7 @@ export default async function DashboardPage() {
     try {
       const [orgRes, peersRes, leadsRes, rosterRes] = await setupP;
       const brand = brandFor(ctx.orgCode, orgRes.data?.profile_data);
-      if (brand?.hero) hero = { brand, orgName: ctx.orgName, seed: ctx.orgId };
+      if (brand?.hero) hero = { brand, orgName: ctx.orgName, seed: ctx.orgId, played: (await cookies()).get(openingCookieName(ctx.orgId))?.value === '1' };
       orgLogoUrl = brandIconSrc(brand);
       setup = workspaceSetup({
         hasBrand: !!brand?.logo, peers: peersRes.count ?? 0, leads: leadsRes.count ?? 0,

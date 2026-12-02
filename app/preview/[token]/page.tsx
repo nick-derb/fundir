@@ -10,6 +10,8 @@ import { PreviewFrame } from '@/components/preview/preview-frame';
 import { prospectByToken } from '@/lib/prospects';
 import { previewDashboard } from '@/lib/prospects/preview-data';
 import { brandIconSrc } from '@/lib/brand/icon';
+import { openingCookieName } from '@/lib/brand/opening';
+import { cookies } from 'next/headers';
 
 export const dynamic = 'force-dynamic';
 
@@ -30,13 +32,14 @@ export default async function PreviewPage({ params, searchParams }: Params) {
   if (!p) notFound();
   const view = (await searchParams).view === 'sample' ? 'sample' : 'day-one';
   const { data, brief } = previewDashboard(p, view);
+  if (data.hero) data.hero.played = (await cookies()).get(openingCookieName(p.slug))?.value === '1';
 
   // Where "Start your free beta" goes, from the deployment's settings (not the record), so links never carry an address.
   const contact = process.env.FUNDIR_CONTACT_EMAIL?.trim();
   const contactHref = contact ? `mailto:${contact}?subject=${encodeURIComponent(`Fundir beta for ${p.orgName}`)}` : null;
 
   return (
-    <PreviewFrame orgName={p.orgName} shortName={p.shortName} view={view} base={`/preview/${token}`} contactHref={contactHref} expires={p.expiresAt} facts={p.facts}>
+    <PreviewFrame orgName={p.orgName} shortName={p.shortName} view={view} replayable={p.brand.hero?.scene === 'assemble' && !!p.brand.hero.dock} base={`/preview/${token}`} contactHref={contactHref} expires={p.expiresAt} facts={p.facts}>
       <AppShell orgName={p.orgName} userName="Your team" userRole="admin" currentOrgCode={`preview-${p.slug}`} orgLogoUrl={brandIconSrc(p.brand)}>
         <DashboardView data={data} brief={brief} trackSeen={false} />
       </AppShell>

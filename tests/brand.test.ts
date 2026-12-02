@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { parseBrand, accentsOf, type MarkPiece } from '@/lib/brand/types';
 import { brandFor, logoUrlFor, CYC_BRAND } from '@/lib/brand/resolve';
 import { brandIconSrc } from '@/lib/brand/icon';
+import { openingCookieName } from '@/lib/brand/opening';
 import { layoutSites } from '@/lib/brand/sites';
 import { motifFor, MAP_H, MAP_W } from '@/lib/brand/cities';
 import { prospectFrom } from '@/lib/prospects';
@@ -40,6 +41,8 @@ describe('brand records', () => {
     expect(parseBrand({ hero: { scene: 'assemble', sites: 239 } })!.hero).not.toHaveProperty('dots');
     expect(parseBrand({ hero: { scene: 'assemble', sites: 0, map: false } })!.hero).toMatchObject({ map: false });
     expect(parseBrand({ hero: { scene: 'assemble', sites: 0, map: 'no' } })!.hero).not.toHaveProperty('map');
+    expect(parseBrand({ hero: { scene: 'assemble', sites: 0, map: false, dock: true } })!.hero).toMatchObject({ map: false, dock: true });
+    expect(parseBrand({ hero: { scene: 'assemble', sites: 0, dock: 1 } })!.hero).not.toHaveProperty('dock');
     expect(parseBrand({ logo: { url: 'javascript:alert(1)', width: 1, height: 1 } })).toBeNull();
     expect(parseBrand({ hero: { scene: 'unknown' } })).toBeNull();
     expect(parseBrand(null)).toBeNull();
@@ -58,6 +61,11 @@ describe('brand records', () => {
     expect(accentsOf({ logo: { url: '/l.png', width: 1, height: 1, pieces: [piece({ color: '#111111' }), piece({ color: '#222222' }), piece({ color: '#111111' })] } })).toEqual(['#111111', '#222222']);
     expect(accentsOf({ palette: ['#333333'] })).toEqual(['#333333']);
     expect(accentsOf({})).toHaveLength(1);
+  });
+
+  it('names the once-per-session opening cookie safely', () => {
+    expect(openingCookieName('21c106ca-ac94-49d1-864f-d627de191c05')).toBe('fundir_opened_21c106ca-ac94-49d1-864f-d627de191c05');
+    expect(openingCookieName('a b;c=d')).toBe('fundir_opened_a_b_c_d');
   });
 
   it('builds a square, crisp sidebar icon from the traced mark', () => {
