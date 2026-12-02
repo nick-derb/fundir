@@ -12,6 +12,9 @@ import { DashboardView, type DashData } from '@/components/dashboard/dashboard-v
 import { buildBrief, type Brief } from '@/lib/brief';
 import { readBriefSeen, SEEN_COOKIE } from '@/lib/brief-seen';
 import { loadReport, summarizeReport, fiscalYearOf } from '@/lib/grant-report';
+import { brandFor } from '@/lib/brand/resolve';
+import { brandIconSrc } from '@/lib/brand/icon';
+import { workspaceSetup } from '@/lib/setup-steps';
 
 const FY_MONTHS = ['Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun'];
 const fyIndex = (m: number) => (m - 6 + 12) % 12;
@@ -52,6 +55,15 @@ export default async function DashboardPage() {
     db.from('org_goals').select('id, label, current, target, unit').eq('org_id', ctx.orgId).order('sort'),
   ]);
   const subs = (subsRes.data ?? []) as Sub[];
+
+  // A new workspace's brand and how far its setup has come (CYC's look and dashboard are its own).
+  const isCyc = ctx.orgCode?.toUpperCase().startsWith('CYC') ?? false;
+  const setupP = isCyc ? null : Promise.all([
+    db.from('organizations').select('profile_data').eq('id', ctx.orgId).maybeSingle(),
+    db.from('network_peer_orgs').select('id', { count: 'exact', head: true }).eq('org_id', ctx.orgId),
+    db.from('network_leads').select('id', { count: 'exact', head: true }).eq('org_id', ctx.orgId),
+    db.from('network_people').select('id', { count: 'exact', head: true }).eq('org_id', ctx.orgId).in('kind', ['board', 'staff', 'executive']),
+  ]);
 
   // ── KPIs from real status counts ────────────────────────────────────────
   const st = (s: string) => (s || '').trim().toLowerCase();
@@ -200,15 +212,32 @@ export default async function DashboardPage() {
     console.error('[dashboard] brief unavailable', e instanceof Error ? e.message : e);
   }
 
+  let hero: DashData['hero'] = null, setup: DashData['setup'] = null, orgLogoUrl: string | null = null;
+  if (setupP) {
+    try {
+      const [orgRes, peersRes, leadsRes, rosterRes] = await setupP;
+      const brand = brandFor(ctx.orgCode, orgRes.data?.profile_data);
+      if (brand?.hero) hero = { brand, orgName: ctx.orgName, seed: ctx.orgId };
+      orgLogoUrl = brandIconSrc(brand);
+      setup = workspaceSetup({
+        hasBrand: !!brand?.logo, peers: peersRes.count ?? 0, leads: leadsRes.count ?? 0,
+        history: subs.length > 0 || !!report, calendar: calendarConnected, roster: rosterRes.count ?? 0,
+        briefSignals: brief?.signals?.length ?? 0,
+      });
+    } catch (e) {
+      console.error('[dashboard] setup state unavailable', e instanceof Error ? e.message : e);
+    }
+  }
+
   const data: DashData = {
     greeting, firstName: ctx.firstName || ctx.displayName || 'there', today: todayLabel,
-    isCyc: ctx.orgCode?.toUpperCase().startsWith('CYC') ?? false,
+    isCyc,
     kpis, report, monthly, months: FY_MONTHS, liveIdx, deadlines, goals, week, todayEvents, needs,
-    calendarConnected,
+    calendarConnected, hero, setup,
   };
 
   return (
-    <AppShell orgName={ctx.orgName} orgId={ctx.orgId} userEmail={ctx.email} userName={ctx.displayName} userAvatar={ctx.avatarUrl} isAdmin={ctx.isAdmin} availableOrgs={ctx.availableOrgs} currentOrgCode={ctx.orgCode}>
+    <AppShell orgName={ctx.orgName} orgId={ctx.orgId} userEmail={ctx.email} userName={ctx.displayName} userAvatar={ctx.avatarUrl} isAdmin={ctx.isAdmin} availableOrgs={ctx.availableOrgs} currentOrgCode={ctx.orgCode} orgLogoUrl={orgLogoUrl}>
       <DashboardView data={data} brief={brief} />
     </AppShell>
   );
