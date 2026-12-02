@@ -44,8 +44,10 @@ export type HeroConfig =
       scene: 'assemble';
       /** A city motif from lib/brand/cities (map, river, lakefront, flag). Unknown cities get a plain grid. */
       city?: string;
-      /** How many sites (schools, centers, clinics…) to place on the map. */
+      /** How many sites (schools, centers, clinics…) the organization has. */
       sites: number;
+      /** How many to draw on the map (a picture, not a census). Default: up to 90. */
+      dots?: number;
       /** Up to three short lines narrated while the sequence runs. */
       captions: string[];
       tagline: string;
@@ -102,6 +104,7 @@ export function parseBrand(raw: unknown): TenantBrand | null {
       scene: 'assemble',
       ...(isStr(h.city) ? { city: h.city.toLowerCase() } : {}),
       sites: Math.max(0, Math.min(400, Math.round(isNum(h.sites) ? h.sites : 0))),
+      ...(isNum(h.dots) ? { dots: Math.max(0, Math.min(400, Math.round(h.dots))) } : {}),
       captions: Array.isArray(h.captions) ? (h.captions as unknown[]).filter(isStr).slice(0, 3) : [],
       tagline: isStr(h.tagline) ? h.tagline : '',
       stats,

@@ -41,6 +41,8 @@ const INTRO_S = 1.42;                                       // map scale while t
 const INTRO_X = VW / 2 - (MAP_W / 2) * INTRO_S, INTRO_Y = VH / 2 - (MAP_H / 2) * INTRO_S;
 const BAND_X = 60, BAND_W = 470, STRIPE_H = 22, TOP_Y = 150, BOT_Y = 232, STAR_Y = 202, STAR_R = 21;
 
+const DEFAULT_DOTS = 90;                                    // sites drawn when the record doesn't say
+const ARCS = 18;                                            // partner lines drawn
 const TIME_SCALE = 1.15;
 const t = (s: number) => `${+(s * TIME_SCALE).toFixed(3)}s`;
 
@@ -91,7 +93,7 @@ ${p} .fb{transform-box:fill-box;transform-origin:center}
 /* rest state = base state */
 ${p} .map{transform:translate(${MX}px,${MY}px)}
 ${p} .cap,${p} .fb-band{opacity:0}
-${p} .arc{opacity:.12}
+${p} .arc{opacity:.07}
 ${p} .cap{paint-order:stroke;stroke:${PAPER};stroke-width:5px;stroke-linejoin:round}
 ${p} .dg,${p} .pl{opacity:0}
 ${p} .rg{opacity:.5}
@@ -130,7 +132,7 @@ ${p}.animate .rest{animation:ah-rest .45s ease-out var(--d) both}
 @keyframes ah-dot{0%{opacity:0;transform:scale(0)}70%{opacity:1;transform:scale(1.5)}100%{opacity:1;transform:scale(1)}}
 @keyframes ah-pulse{0%{opacity:0;transform:scale(1)}1%{opacity:.9;transform:scale(1)}100%{opacity:0;transform:scale(3.6)}}
 @keyframes ah-ring{from{opacity:0;transform:scale(.3)}to{opacity:.5;transform:scale(1)}}
-@keyframes ah-arcrest{to{opacity:.12}}
+@keyframes ah-arcrest{to{opacity:.07}}
 @keyframes ah-cap{0%{opacity:0;transform:translateY(5px)}12%{opacity:1;transform:none}86%{opacity:1;transform:none}100%{opacity:0;transform:translateY(-3px)}}
 @keyframes ah-sx{from{transform:scaleX(0)}to{transform:scaleX(1)}}
 @keyframes ah-sxout{to{transform:scaleX(0)}}
@@ -182,7 +184,9 @@ export function AssembleHero({ brand, orgName, seed, storageKey }: {
 
   const motif = useMemo(() => motifFor(cfg.city), [cfg.city]);
   const accents = useMemo(() => accentsOf(brand), [brand]);
-  const { sites, arcs } = useMemo(() => layoutSites(seed, cfg.sites, motif, accents.length), [seed, cfg.sites, motif, accents.length]);
+  // The map is a picture of the network, not a census: draw a calm number of sites and a few partner lines.
+  const dotCount = cfg.dots ?? Math.min(cfg.sites, DEFAULT_DOTS);
+  const { sites, arcs } = useMemo(() => layoutSites(seed, dotCount, motif, accents.length, ARCS), [seed, dotCount, motif, accents.length]);
   const box = logo ? logoBox(logo) : null;
   const pieces = (logo?.pieces ?? []).filter(pc => pc.kind === 'piece');
   const flagPieces = (logo?.pieces ?? []).filter(pc => pc.kind === 'flag');
@@ -245,14 +249,6 @@ export function AssembleHero({ brand, orgName, seed, storageKey }: {
           <g fill="none" stroke="#5FA8D3" strokeWidth="2.4" strokeLinecap="round">
             {motif.rivers.map((d, i) => <path key={i} className="draw" d={d} pathLength={1} style={v('--d', t(i === 0 ? 0.3 : 0.55))} />)}
           </g>
-          {motif.label && (
-            <text className="fade" x="8" y="-8" fontSize="9" letterSpacing="2.2" fill={MUTED} style={v('--d', t(0.2))}>{motif.label.toUpperCase()}</text>
-          )}
-          {motif.waterLabel && (
-            <text className="fade" transform={`translate(${MAP_W - 14} 26) rotate(90)`} fontSize="8" letterSpacing="2.6" fill="#3E7FA8" fillOpacity=".75" style={v('--d', t(0.5))}>
-              {motif.waterLabel.toUpperCase()}
-            </text>
-          )}
 
           {/* partner lines, then the sites they reach */}
           <g fill="none" strokeWidth="1.1" strokeLinecap="round">

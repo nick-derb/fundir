@@ -17,8 +17,6 @@ export interface CityMotif {
   /** The flag: two stripes and its stars (count from the flag; the hero uses one star per logo piece). */
   flag: { stripe: string; star: string; starPoints: number };
   water: string;
-  /** Set in small caps on the water. */
-  waterLabel?: string;
 }
 
 export const MAP_W = 560;
@@ -53,7 +51,6 @@ export const CITY_MOTIFS: Record<string, CityMotif> = {
     landRight: shoreX,
     flag: { stripe: '#B3DDF2', star: '#E4002B', starPoints: 6 },
     water: '#B3DDF2',
-    waterLabel: 'Lake Michigan',
   },
 };
 

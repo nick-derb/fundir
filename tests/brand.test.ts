@@ -36,6 +36,8 @@ describe('brand records', () => {
     expect(b.logo!.rule!.color).toBe('#F69021');
     expect(b.palette).toEqual(['#05559D']);
     expect(b.hero).toMatchObject({ scene: 'assemble', city: 'chicago', sites: 400, captions: ['a', 'b', 'c'], stats: [{ value: '1', label: 'x' }] });
+    expect(parseBrand({ hero: { scene: 'assemble', sites: 239, dots: 60.4, captions: [], tagline: '', stats: [] } })!.hero).toMatchObject({ sites: 239, dots: 60 });
+    expect(parseBrand({ hero: { scene: 'assemble', sites: 239 } })!.hero).not.toHaveProperty('dots');
     expect(parseBrand({ logo: { url: 'javascript:alert(1)', width: 1, height: 1 } })).toBeNull();
     expect(parseBrand({ hero: { scene: 'unknown' } })).toBeNull();
     expect(parseBrand(null)).toBeNull();
