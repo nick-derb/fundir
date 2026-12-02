@@ -217,7 +217,7 @@ export function orgTypeOf(name: string | null | undefined, hints: OrgTypeHints =
   if (hints.funderType === 'private_foundation') return 'foundation';
   if (hints.funderType === 'corporate') return 'corporation';
   if (/\b(inc|llc|llp|lp|ltd|plc|corp|corporation|company|partners|capital|holdings|group|associates|consulting|advisors|realty|logistics|brands|laboratories|studios)\b/.test(n)) return 'corporation';
-  if (hints.subsection === '03' || hints.ntee || ['09', '10', '11', '12', '13', '14', '15', '16', '17', '18'].includes(fc)) return 'nonprofit';
+  if (hints.subsection === '03' || hints.subsection === '3' || hints.ntee || ['09', '10', '11', '12', '13', '14', '15', '16', '17', '18'].includes(fc)) return 'nonprofit';
   return 'unknown';
 }
 

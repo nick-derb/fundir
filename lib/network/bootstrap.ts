@@ -65,7 +65,7 @@ async function discoverPeers(db: Db, orgId: string, t: ResolvedTenant): Promise<
   const { data, error } = await db.from('irs_bmf_il')
     .select('ein, name, city, state, zip, ntee_cd, revenue_amt, asset_amt')
     .or(majors.map(m => `ntee_cd.like.${m}%`).join(','))
-    .eq('subsection', '03')
+    .in('subsection', ['3', '03'])   // the IRS file stores 501(c)(3) as '3'; older loads padded it
     .gt('revenue_amt', 0)
     .order('revenue_amt', { ascending: false })
     .limit(4000);
