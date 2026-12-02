@@ -46,6 +46,8 @@ export type HeroConfig =
       sites: number;
       /** How many to draw on the map (a picture, not a census). Default: up to 90. */
       dots?: number;
+      /** false: no city map; the city's flag forms on its own and turns into the logo. Default true. */
+      map?: boolean;
       /** Read to screen readers with the organization's name; never drawn (the hero's only text is the logo). */
       tagline?: string;
     };
@@ -98,6 +100,7 @@ export function parseBrand(raw: unknown): TenantBrand | null {
       ...(isStr(h.city) ? { city: h.city.toLowerCase() } : {}),
       sites: Math.max(0, Math.min(400, Math.round(isNum(h.sites) ? h.sites : 0))),
       ...(isNum(h.dots) ? { dots: Math.max(0, Math.min(400, Math.round(h.dots))) } : {}),
+      ...(typeof h.map === 'boolean' ? { map: h.map } : {}),
       ...(isStr(h.tagline) ? { tagline: h.tagline } : {}),
     };
   }

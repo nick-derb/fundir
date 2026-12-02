@@ -38,6 +38,8 @@ describe('brand records', () => {
     expect(b.hero).toEqual({ scene: 'assemble', city: 'chicago', sites: 400, tagline: 'T' });
     expect(parseBrand({ hero: { scene: 'assemble', sites: 239, dots: 60.4 } })!.hero).toMatchObject({ sites: 239, dots: 60 });
     expect(parseBrand({ hero: { scene: 'assemble', sites: 239 } })!.hero).not.toHaveProperty('dots');
+    expect(parseBrand({ hero: { scene: 'assemble', sites: 0, map: false } })!.hero).toMatchObject({ map: false });
+    expect(parseBrand({ hero: { scene: 'assemble', sites: 0, map: 'no' } })!.hero).not.toHaveProperty('map');
     expect(parseBrand({ logo: { url: 'javascript:alert(1)', width: 1, height: 1 } })).toBeNull();
     expect(parseBrand({ hero: { scene: 'unknown' } })).toBeNull();
     expect(parseBrand(null)).toBeNull();
