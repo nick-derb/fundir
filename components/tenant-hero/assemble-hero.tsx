@@ -33,13 +33,9 @@ const PAPER = '#FBFBFA';
 const FUNDIR = '#0C6B5A';
 
 // The hero is a token, not a slide: no captions, stats or labels; the logo is the only text.
-const VW = 1200, VH = 360;
-const LH = 176, LW_MAX = 420, LX = 72, LY = (VH - LH) / 2;  // logo lockup at rest, centered
-const MX = 612, MY = (VH - MAP_H) / 2;                      // map at rest
+const VW = 1200;
+const LH = 176, LW_MAX = 420;                               // logo lockup size at rest
 const INTRO_S = 1.42;                                       // map scale while the city is the subject
-const INTRO_X = VW / 2 - (MAP_W / 2) * INTRO_S, INTRO_Y = VH / 2 - (MAP_H / 2) * INTRO_S;
-const STAR_Y = VH / 2, STRIPE_H = 22, TOP_Y = STAR_Y - 30 - STRIPE_H, BOT_Y = STAR_Y + 30;
-const BAND_X = 60, BAND_W = 470, STAR_R = 21;
 
 const DEFAULT_DOTS = 90;                                    // sites drawn when the record doesn't say
 const ARCS = 18;                                            // partner lines drawn
@@ -61,25 +57,66 @@ function logoBox(logo: BrandLogo) {
   return { s, w: logo.width * s, h: logo.height * s };
 }
 
-function buildCss(id: string, logo: BrandLogo | undefined, pieceTargets: Array<{ sx: number; tx: number; ty: number }>) {
+/**
+ * Where everything sits, and when the flag beat starts.
+ *   With the city (default): the map opens the sequence and rests on the right; the flag forms on
+ *   the left at 2.95s and the lockup rests on the left.
+ *   Without it (hero.map = false): the flag opens the sequence, larger and centered, holds a beat,
+ *   and the lockup rests centered on its own.
+ */
+function geometry(mapped: boolean, logo: BrandLogo | undefined) {
+  const box = logo ? logoBox(logo) : null;
+  const vh = mapped ? 360 : 300;
+  const stripeH = mapped ? 22 : 24;
+  const gap = mapped ? 30 : 36;
+  const bandW = mapped ? 470 : 560;
+  const starY = vh / 2;
+  return {
+    vh,
+    lx: mapped ? 72 : (VW - (box?.w ?? 600)) / 2,
+    ly: (vh - (box?.h ?? LH)) / 2,
+    mx: 612, my: (vh - MAP_H) / 2,
+    introX: VW / 2 - (MAP_W / 2) * INTRO_S, introY: vh / 2 - (MAP_H / 2) * INTRO_S,
+    bandX: mapped ? 60 : (VW - bandW) / 2, bandW, stripeH, starY,
+    topY: starY - gap - stripeH, botY: starY + gap, starR: mapped ? 21 : 26,
+    /** When the flag starts forming, and how long the finished flag holds before its stars move. */
+    flagAt: mapped ? 2.95 : 0.2,
+    hold: mapped ? 0 : 0.55,
+  };
+}
+type Geo = ReturnType<typeof geometry>;
+
+/** The flag beat's schedule (seconds before the time scale), from when the flag starts and how long it holds. */
+function beats(g: Geo) {
+  const F = g.flagAt, H = g.hold;
+  return {
+    band: F, topStripe: F, botStripe: F + 0.06,
+    star: (i: number) => F + 0.2 + i * 0.07, starRun: 1.15 + H, starFly: 0.65 + H,
+    recolor: (i: number) => F + 0.6 + H + i * 0.05,
+    topOut: F + 1.1 + H, toRule: F + 1.2 + H, ruleOut: F + 2.2 + H,
+    piece: (i: number) => F + 1.13 + H + i * 0.07,
+    flagRise: F + 1.55 + H, flagWave: F + 1.95 + H, hop: F + 1.67 + H, wipe: F + 1.77 + H, details: F + 2.25 + H,
+  };
+}
+
+function buildCss(id: string, logo: BrandLogo | undefined, pieceTargets: Array<{ sx: number; tx: number; ty: number }>, g: Geo) {
   const p = `.ah-${id}`;
+  const b = beats(g);
   const box = logo ? logoBox(logo) : null;
   const rule = logo?.rule && box
-    ? { x: LX + logo.rule.x * box.s, y: LY + logo.rule.y * box.s, w: logo.rule.w * box.s, h: Math.max(1.5, logo.rule.h * box.s), color: logo.rule.color }
+    ? { x: g.lx + logo.rule.x * box.s, y: g.ly + logo.rule.y * box.s, w: logo.rule.w * box.s, h: Math.max(1.5, logo.rule.h * box.s), color: logo.rule.color }
     : null;
-  const flights = pieceTargets.map((pt, i) => {
-    const total = 1.15;
-    return `@keyframes ah-st-${id}-${i}{
- 0%{transform:translate(${pt.sx}px,${STAR_Y}px) scale(0) rotate(-70deg);opacity:1}
- 20%{transform:translate(${pt.sx}px,${STAR_Y}px) scale(1.16) rotate(0deg)}
- 26%{transform:translate(${pt.sx}px,${STAR_Y}px) scale(1) rotate(0deg)}
- ${((0.65 / total) * 100).toFixed(1)}%{transform:translate(${pt.sx}px,${STAR_Y}px) scale(1) rotate(0deg);animation-timing-function:cubic-bezier(.5,0,.2,1)}
+  const pct = (s: number) => `${((s / b.starRun) * 100).toFixed(1)}%`;
+  const flights = pieceTargets.map((pt, i) => `@keyframes ah-st-${id}-${i}{
+ 0%{transform:translate(${pt.sx}px,${g.starY}px) scale(0) rotate(-70deg);opacity:1}
+ ${pct(0.23)}{transform:translate(${pt.sx}px,${g.starY}px) scale(1.16) rotate(0deg)}
+ ${pct(0.3)}{transform:translate(${pt.sx}px,${g.starY}px) scale(1) rotate(0deg)}
+ ${pct(b.starFly)}{transform:translate(${pt.sx}px,${g.starY}px) scale(1) rotate(0deg);animation-timing-function:cubic-bezier(.5,0,.2,1)}
  100%{transform:translate(${pt.tx}px,${pt.ty}px) scale(.3) rotate(140deg);opacity:0}
-}`;
-  }).join('\n');
+}`).join('\n');
   const toRule = rule ? (() => {
-    const sx = rule.w / BAND_W, sy = rule.h / STRIPE_H;
-    return `@keyframes ah-rule-${id}{0%{transform:none}100%{transform:translate(${(rule.x - sx * BAND_X).toFixed(2)}px,${(rule.y - sy * BOT_Y).toFixed(2)}px) scale(${sx.toFixed(4)},${sy.toFixed(4)})}}
+    const sx = rule.w / g.bandW, sy = rule.h / g.stripeH;
+    return `@keyframes ah-rule-${id}{0%{transform:none}100%{transform:translate(${(rule.x - sx * g.bandX).toFixed(2)}px,${(rule.y - sy * g.botY).toFixed(2)}px) scale(${sx.toFixed(4)},${sy.toFixed(4)})}}
 @keyframes ah-rulec-${id}{to{fill:${rule.color}}}`;
   })() : '';
 
@@ -91,7 +128,7 @@ ${p} .tf{transform-box:view-box;transform-origin:0 0}
 ${p} .fb{transform-box:fill-box;transform-origin:center}
 
 /* rest state = base state */
-${p} .map{transform:translate(${MX}px,${MY}px)}
+${p} .map{transform:translate(${g.mx}px,${g.my}px)}
 ${p} .fb-band{opacity:0}
 ${p} .arc{opacity:.07}
 ${p} .dg,${p} .pl{opacity:0}
@@ -107,21 +144,21 @@ ${p}.animate .dc{animation:ah-in .2s ease-out var(--c) both}
 ${p}.animate .pl{animation:ah-pulse .65s ease-out var(--c) both}
 ${p}.animate .rg{animation:ah-ring .4s cubic-bezier(.3,1.4,.5,1) var(--r) both}
 ${p}.animate .arc{opacity:1;stroke-dasharray:1;animation:ah-draw .45s cubic-bezier(.4,0,.2,1) var(--d) both,ah-arcrest .6s ease-out var(--e) forwards}
-${p}.animate .fb-band{opacity:1;animation:ah-on .01s linear ${t(2.95)} both}
+${p}.animate .fb-band{opacity:1;animation:ah-on .01s linear ${t(b.band)} both}
 ${p}.animate .stripe{animation:ah-sx .36s cubic-bezier(.3,.7,.3,1) var(--d) both}
-${p}.animate .stt-c{transform-origin:${BAND_X + BAND_W}px ${TOP_Y}px;animation:ah-sxout .3s cubic-bezier(.6,0,.8,.4) ${t(4.05)} forwards}
-${p}.animate .sb-m{animation:ah-rule-${id} .5s cubic-bezier(.6,0,.2,1) ${t(4.15)} both${rule ? '' : `,ah-out .3s ease-in ${t(4.15)} forwards`}}
-${p}.animate .sb-r{animation:ah-sx .36s cubic-bezier(.3,.7,.3,1) ${t(3.01)} both${rule ? `,ah-rulec-${id} .5s ease ${t(4.15)} forwards,ah-out .25s ease-in ${t(5.15)} forwards` : ''}}
-${p}.animate .st{animation:var(--n) ${t(1.15)} linear var(--d) both}
+${p}.animate .stt-c{transform-origin:${g.bandX + g.bandW}px ${g.topY}px;animation:ah-sxout .3s cubic-bezier(.6,0,.8,.4) ${t(b.topOut)} forwards}
+${p}.animate .sb-m{animation:ah-rule-${id} .5s cubic-bezier(.6,0,.2,1) ${t(b.toRule)} both${rule ? '' : `,ah-out .3s ease-in ${t(b.toRule)} forwards`}}
+${p}.animate .sb-r{animation:ah-sx .36s cubic-bezier(.3,.7,.3,1) ${t(b.botStripe)} both${rule ? `,ah-rulec-${id} .5s ease ${t(b.toRule)} forwards,ah-out .25s ease-in ${t(b.ruleOut)} forwards` : ''}}
+${p}.animate .st{animation:var(--n) ${t(b.starRun)} linear var(--d) both}
 ${p}.animate .stc{animation:ah-in .22s ease-out var(--c) both}
 ${p}.animate .pc{animation:ah-pop .48s cubic-bezier(.3,1.5,.5,1) var(--d) both}
-${p}.animate .pflag{transform-box:fill-box;transform-origin:0% 100%;animation:ah-rise .38s cubic-bezier(.3,1.3,.5,1) ${t(4.5)} both,ah-wave .7s ease-in-out ${t(4.9)} 1}
-${p}.animate .hop{transform-box:fill-box;transform-origin:center bottom;animation:ah-hop .45s cubic-bezier(.3,0,.3,1) ${t(4.62)} 1}
-${p}.animate .wipe{animation:ah-wipe .66s cubic-bezier(.2,.8,.3,1) ${t(4.72)} both}
-${p}.animate .pdet{animation:ah-in .3s ease-out ${t(5.2)} both}
+${p}.animate .pflag{transform-box:fill-box;transform-origin:0% 100%;animation:ah-rise .38s cubic-bezier(.3,1.3,.5,1) ${t(b.flagRise)} both,ah-wave .7s ease-in-out ${t(b.flagWave)} 1}
+${p}.animate .hop{transform-box:fill-box;transform-origin:center bottom;animation:ah-hop .45s cubic-bezier(.3,0,.3,1) ${t(b.hop)} 1}
+${p}.animate .wipe{animation:ah-wipe .66s cubic-bezier(.2,.8,.3,1) ${t(b.wipe)} both}
+${p}.animate .pdet{animation:ah-in .3s ease-out ${t(b.details)} both}
 ${p}.animate .rest{animation:ah-rest .45s ease-out var(--d) both}
 
-@keyframes ah-map-${id}{0%{transform:translate(${INTRO_X.toFixed(1)}px,${INTRO_Y.toFixed(1)}px) scale(${INTRO_S})}100%{transform:translate(${MX}px,${MY}px) scale(1)}}
+@keyframes ah-map-${id}{0%{transform:translate(${g.introX.toFixed(1)}px,${g.introY.toFixed(1)}px) scale(${INTRO_S})}100%{transform:translate(${g.mx}px,${g.my}px) scale(1)}}
 @keyframes ah-in{from{opacity:0}to{opacity:1}}
 @keyframes ah-out{to{opacity:0}}
 @keyframes ah-on{from{opacity:1}to{opacity:1}}
@@ -179,10 +216,13 @@ export function AssembleHero({ brand, orgName, seed, storageKey }: {
     return () => cancelAnimationFrame(f);
   }, [storageKey]);
 
+  const mapped = cfg.map !== false;
+  const g = useMemo(() => geometry(mapped, logo), [mapped, logo]);
+  const b = beats(g);
   const motif = useMemo(() => motifFor(cfg.city), [cfg.city]);
   const accents = useMemo(() => accentsOf(brand), [brand]);
   // The map is a picture of the network, not a census: draw a calm number of sites and a few partner lines.
-  const dotCount = cfg.dots ?? Math.min(cfg.sites, DEFAULT_DOTS);
+  const dotCount = mapped ? cfg.dots ?? Math.min(cfg.sites, DEFAULT_DOTS) : 0;
   const { sites, arcs } = useMemo(() => layoutSites(seed, dotCount, motif, accents.length, ARCS), [seed, dotCount, motif, accents.length]);
   const box = logo ? logoBox(logo) : null;
   const pieces = (logo?.pieces ?? []).filter(pc => pc.kind === 'piece');
@@ -190,18 +230,18 @@ export function AssembleHero({ brand, orgName, seed, storageKey }: {
   const details = (logo?.pieces ?? []).filter(pc => pc.kind === 'detail');
   const targets = useMemo(() => {
     if (!logo) return [];
-    const b = logoBox(logo);
+    const lb = logoBox(logo);
     const ps = (logo.pieces ?? []).filter(pc => pc.kind === 'piece');
     return ps.map((pc, i) => ({
-      sx: BAND_X + (i + 0.5) * (BAND_W / ps.length),
-      tx: +(LX + pc.cx * b.s).toFixed(1), ty: +(LY + pc.cy * b.s).toFixed(1),
+      sx: g.bandX + (i + 0.5) * (g.bandW / ps.length),
+      tx: +(g.lx + pc.cx * lb.s).toFixed(1), ty: +(g.ly + pc.cy * lb.s).toFixed(1),
     }));
-  }, [logo]);
-  const css = useMemo(() => buildCss(id, logo, targets), [id, logo, targets]);
+  }, [logo, g]);
+  const css = useMemo(() => buildCss(id, logo, targets, g), [id, logo, targets, g]);
 
   const land = motif.shore ? `M0 0 L${motif.shore.slice(1)} L0 ${MAP_H} Z` : `M0 0H${MAP_W}V${MAP_H}H0Z`;
   const water = motif.shore ? `${motif.shore} L${MAP_W + 40} ${MAP_H} L${MAP_W + 40} 0 Z` : null;
-  const wmFrom = logo && box ? LX + (pieces.length ? (logo.wordmarkFromX ?? 0) : 0) * box.s : LX;
+  const wmFrom = logo && box ? g.lx + (pieces.length ? (logo.wordmarkFromX ?? 0) : 0) * box.s : g.lx;
   const v = (k: string, val: string) => ({ [k]: val }) as React.CSSProperties;
   const label = `${orgName}${cfg.tagline ? ` — ${cfg.tagline}` : ''}`;
 
@@ -213,7 +253,7 @@ export function AssembleHero({ brand, orgName, seed, storageKey }: {
   return (
     <div className={`ah-${id}${run ? ' animate' : ''}`}>
       <style dangerouslySetInnerHTML={{ __html: css }} />
-      <svg key={nonce} viewBox={`0 0 ${VW} ${VH}`} role="img" aria-label={label}>
+      <svg key={nonce} viewBox={`0 0 ${VW} ${g.vh}`} role="img" aria-label={label}>
         <defs>
           <clipPath id={`land-${id}`}><path d={land} /></clipPath>
           <pattern id={`hatch-${id}`} width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
@@ -221,14 +261,14 @@ export function AssembleHero({ brand, orgName, seed, storageKey }: {
           </pattern>
           {box && logo && (
             <clipPath id={`wm-${id}`}>
-              <rect className="wipe tf" x={wmFrom} y={LY - 8} width={LX + box.w - wmFrom + 4} height={box.h + 16}
+              <rect className="wipe tf" x={wmFrom} y={g.ly - 8} width={g.lx + box.w - wmFrom + 4} height={box.h + 16}
                 style={{ transformOrigin: `${wmFrom}px 0px` }} />
             </clipPath>
           )}
         </defs>
 
         {/* ── the city ───────────────────────────────────────────── */}
-        <g className="map tf">
+        {mapped && <g className="map tf">
           {water && (
             <g className="fade" style={v('--d', t(0.3))}>
               <path d={water} fill={motif.water} fillOpacity=".18" />
@@ -261,23 +301,23 @@ export function AssembleHero({ brand, orgName, seed, storageKey }: {
               <circle className="dc" r="2.6" fill={accents[s.color]} style={v('--c', t(s.connect))} />
             </g>
           ))}
-        </g>
+        </g>}
 
         {/* ── the flag beat ──────────────────────────────────────── */}
         {pieces.length > 0 && (
           <g className="fb-band">
             <g className="stt-c tf">
-              <rect className="stripe tf" x={BAND_X} y={TOP_Y} width={BAND_W} height={STRIPE_H} fill={motif.flag.stripe}
-                style={{ transformOrigin: `${BAND_X}px ${TOP_Y}px`, ['--d' as string]: t(2.95) } as React.CSSProperties} />
+              <rect className="stripe tf" x={g.bandX} y={g.topY} width={g.bandW} height={g.stripeH} fill={motif.flag.stripe}
+                style={{ transformOrigin: `${g.bandX}px ${g.topY}px`, ['--d' as string]: t(b.topStripe) } as React.CSSProperties} />
             </g>
             <g className="sb-m tf">
-              <rect className="sb-r tf" x={BAND_X} y={BOT_Y} width={BAND_W} height={STRIPE_H} fill={motif.flag.stripe}
-                style={{ transformOrigin: `${BAND_X}px ${BOT_Y}px` }} />
+              <rect className="sb-r tf" x={g.bandX} y={g.botY} width={g.bandW} height={g.stripeH} fill={motif.flag.stripe}
+                style={{ transformOrigin: `${g.bandX}px ${g.botY}px` }} />
             </g>
             {targets.map((pt, i) => (
-              <g key={i} className="st tf" style={{ ['--n' as string]: `ah-st-${id}-${i}`, ['--d' as string]: t(3.15 + i * 0.07) } as React.CSSProperties}>
-                <path d={starPath(motif.flag.starPoints, STAR_R)} fill={motif.flag.star} />
-                <path className="stc" d={starPath(motif.flag.starPoints, STAR_R)} fill={pieces[i].color} style={v('--c', t(3.55 + i * 0.05))} />
+              <g key={i} className="st tf" style={{ ['--n' as string]: `ah-st-${id}-${i}`, ['--d' as string]: t(b.star(i)) } as React.CSSProperties}>
+                <path d={starPath(motif.flag.starPoints, g.starR)} fill={motif.flag.star} />
+                <path className="stc" d={starPath(motif.flag.starPoints, g.starR)} fill={pieces[i].color} style={v('--c', t(b.recolor(i)))} />
               </g>
             ))}
           </g>
@@ -286,12 +326,12 @@ export function AssembleHero({ brand, orgName, seed, storageKey }: {
         {/* ── the lockup ─────────────────────────────────────────── */}
         {logo && box && (
           <>
-            <image href={logo.url} x={LX} y={LY} width={box.w} height={box.h} preserveAspectRatio="xMinYMin meet" clipPath={`url(#wm-${id})`} />
+            <image href={logo.url} x={g.lx} y={g.ly} width={box.w} height={box.h} preserveAspectRatio="xMinYMin meet" clipPath={`url(#wm-${id})`} />
             {pieces.length > 0 && (
-              <g transform={`translate(${LX} ${LY}) scale(${box.s.toFixed(5)})`}>
+              <g transform={`translate(${g.lx} ${g.ly}) scale(${box.s.toFixed(5)})`}>
                 <g className="hop">
                   {pieces.map((pc, i) => (
-                    <path key={i} className="pc fb" d={pc.d} fill={pc.color} fillRule="evenodd" style={v('--d', t(4.08 + i * 0.07))} />
+                    <path key={i} className="pc fb" d={pc.d} fill={pc.color} fillRule="evenodd" style={v('--d', t(b.piece(i)))} />
                   ))}
                   {flagPieces.map((pc, i) => <path key={`f${i}`} className="pflag" d={pc.d} fill={pc.color} fillRule="evenodd" />)}
                 </g>
@@ -301,7 +341,7 @@ export function AssembleHero({ brand, orgName, seed, storageKey }: {
           </>
         )}
         {/* Without a logo on file, the name stands in, set like the dashboard's headings. */}
-        {!logo && <text className="rest" x={LX} y={VH / 2 + 18} fontSize="52" fill={INK} letterSpacing="-0.9" style={v('--d', t(4.7))}>{orgName}</text>}
+        {!logo && <text className="rest" x={mapped ? g.lx : VW / 2} y={g.vh / 2 + 18} textAnchor={mapped ? 'start' : 'middle'} fontSize="52" fill={INK} letterSpacing="-0.9" style={v('--d', t(b.wipe))}>{orgName}</text>}
       </svg>
       <button type="button" className="replay" onClick={() => { setRun(true); setNonce(n => n + 1); }}>Replay</button>
     </div>
