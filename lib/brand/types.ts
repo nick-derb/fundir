@@ -30,8 +30,6 @@ export interface BrandLogo {
   rule?: { x: number; y: number; w: number; h: number; color: string };
 }
 
-export interface HeroStat { value: string; label: string }
-
 export type HeroConfig =
   /** CYC's hand-built skyline-to-wordmark sequence. */
   | { scene: 'cyc-skyline' }
@@ -48,10 +46,8 @@ export type HeroConfig =
       sites: number;
       /** How many to draw on the map (a picture, not a census). Default: up to 90. */
       dots?: number;
-      /** Up to three short lines narrated while the sequence runs. */
-      captions: string[];
-      tagline: string;
-      stats: HeroStat[];
+      /** Read to screen readers with the organization's name; never drawn (the hero's only text is the logo). */
+      tagline?: string;
     };
 
 export interface TenantBrand {
@@ -97,17 +93,12 @@ export function parseBrand(raw: unknown): TenantBrand | null {
   if (h === null) out.hero = null;
   else if (h && h.scene === 'cyc-skyline') out.hero = { scene: 'cyc-skyline' };
   else if (h && h.scene === 'assemble') {
-    const stats = Array.isArray(h.stats)
-      ? (h.stats as Array<Record<string, unknown>>).filter(s => isStr(s.value) && isStr(s.label)).slice(0, 3).map(s => ({ value: s.value as string, label: s.label as string }))
-      : [];
     out.hero = {
       scene: 'assemble',
       ...(isStr(h.city) ? { city: h.city.toLowerCase() } : {}),
       sites: Math.max(0, Math.min(400, Math.round(isNum(h.sites) ? h.sites : 0))),
       ...(isNum(h.dots) ? { dots: Math.max(0, Math.min(400, Math.round(h.dots))) } : {}),
-      captions: Array.isArray(h.captions) ? (h.captions as unknown[]).filter(isStr).slice(0, 3) : [],
-      tagline: isStr(h.tagline) ? h.tagline : '',
-      stats,
+      ...(isStr(h.tagline) ? { tagline: h.tagline } : {}),
     };
   }
 

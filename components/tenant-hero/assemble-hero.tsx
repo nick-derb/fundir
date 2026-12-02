@@ -1,9 +1,9 @@
 'use client';
 
 /* ==================================================================
-   AssembleHero — a tenant's post-login hero, built entirely from its
-   brand record (lib/brand/types.ts): logo, traced mark pieces, colors,
-   city, site count, captions, tagline and stats.
+   AssembleHero — a tenant's post-login hero: a short, wordless token of
+   the organization's logo and roots, built entirely from its brand record
+   (lib/brand/types.ts): logo, traced mark pieces, colors, city, sites.
 
    The sequence (≈6.5s, once per browser session, then a static rest):
      1. The city: street grid, shoreline, river and diagonal avenues draw.
@@ -14,14 +14,12 @@
         logo piece; the stars take the brand colors…
      5. …and fly into place as the pieces of the mark, which assembles; its
         flag (if any) rises; the mark hops. A flag stripe becomes the logo's
-        rule; the wordmark wipes in; tagline and stats settle.
+        rule; the wordmark wipes in. The logo is the only text.
    The rest state is the base state; motion only ever adds to it, so
    reduced-motion users and the server render see the finished picture.
 ================================================================== */
 
 import React, { useEffect, useId, useMemo, useState } from 'react';
-import '@fontsource-variable/inter';
-import '@fontsource-variable/jetbrains-mono';
 import { accentsOf, type BrandLogo, type HeroConfig, type TenantBrand } from '@/lib/brand/types';
 import { MAP_H, MAP_W, motifFor } from '@/lib/brand/cities';
 import { layoutSites } from '@/lib/brand/sites';
@@ -34,12 +32,14 @@ const MUTED = '#6B7371';
 const PAPER = '#FBFBFA';
 const FUNDIR = '#0C6B5A';
 
-const VW = 1200, VH = 400;
-const LX = 72, LY = 104, LH = 176, LW_MAX = 420;          // logo lockup at rest
-const MX = 612, MY = 36;                                    // map at rest
+// The hero is a token, not a slide: no captions, stats or labels; the logo is the only text.
+const VW = 1200, VH = 360;
+const LH = 176, LW_MAX = 420, LX = 72, LY = (VH - LH) / 2;  // logo lockup at rest, centered
+const MX = 612, MY = (VH - MAP_H) / 2;                      // map at rest
 const INTRO_S = 1.42;                                       // map scale while the city is the subject
 const INTRO_X = VW / 2 - (MAP_W / 2) * INTRO_S, INTRO_Y = VH / 2 - (MAP_H / 2) * INTRO_S;
-const BAND_X = 60, BAND_W = 470, STRIPE_H = 22, TOP_Y = 150, BOT_Y = 232, STAR_Y = 202, STAR_R = 21;
+const STAR_Y = VH / 2, STRIPE_H = 22, TOP_Y = STAR_Y - 30 - STRIPE_H, BOT_Y = STAR_Y + 30;
+const BAND_X = 60, BAND_W = 470, STAR_R = 21;
 
 const DEFAULT_DOTS = 90;                                    // sites drawn when the record doesn't say
 const ARCS = 18;                                            // partner lines drawn
@@ -86,15 +86,14 @@ function buildCss(id: string, logo: BrandLogo | undefined, pieceTargets: Array<{
   return `
 ${p}{position:relative;width:100%;background:${PAPER};border:1px solid ${RULE};border-radius:8px;overflow:hidden}
 ${p} svg{display:block;width:100%;height:auto}
-${p} text{font-family:'JetBrains Mono Variable',ui-monospace,SFMono-Regular,Menlo,monospace;font-feature-settings:'tnum' 1}
+${p} text{font-family:var(--font-display,'Instrument Serif',Georgia,serif)}
 ${p} .tf{transform-box:view-box;transform-origin:0 0}
 ${p} .fb{transform-box:fill-box;transform-origin:center}
 
 /* rest state = base state */
 ${p} .map{transform:translate(${MX}px,${MY}px)}
-${p} .cap,${p} .fb-band{opacity:0}
+${p} .fb-band{opacity:0}
 ${p} .arc{opacity:.07}
-${p} .cap{paint-order:stroke;stroke:${PAPER};stroke-width:5px;stroke-linejoin:round}
 ${p} .dg,${p} .pl{opacity:0}
 ${p} .rg{opacity:.5}
 
@@ -108,7 +107,6 @@ ${p}.animate .dc{animation:ah-in .2s ease-out var(--c) both}
 ${p}.animate .pl{animation:ah-pulse .65s ease-out var(--c) both}
 ${p}.animate .rg{animation:ah-ring .4s cubic-bezier(.3,1.4,.5,1) var(--r) both}
 ${p}.animate .arc{opacity:1;stroke-dasharray:1;animation:ah-draw .45s cubic-bezier(.4,0,.2,1) var(--d) both,ah-arcrest .6s ease-out var(--e) forwards}
-${p}.animate .cap{animation:ah-cap var(--l) ease-out var(--d) both}
 ${p}.animate .fb-band{opacity:1;animation:ah-on .01s linear ${t(2.95)} both}
 ${p}.animate .stripe{animation:ah-sx .36s cubic-bezier(.3,.7,.3,1) var(--d) both}
 ${p}.animate .stt-c{transform-origin:${BAND_X + BAND_W}px ${TOP_Y}px;animation:ah-sxout .3s cubic-bezier(.6,0,.8,.4) ${t(4.05)} forwards}
@@ -133,7 +131,6 @@ ${p}.animate .rest{animation:ah-rest .45s ease-out var(--d) both}
 @keyframes ah-pulse{0%{opacity:0;transform:scale(1)}1%{opacity:.9;transform:scale(1)}100%{opacity:0;transform:scale(3.6)}}
 @keyframes ah-ring{from{opacity:0;transform:scale(.3)}to{opacity:.5;transform:scale(1)}}
 @keyframes ah-arcrest{to{opacity:.07}}
-@keyframes ah-cap{0%{opacity:0;transform:translateY(5px)}12%{opacity:1;transform:none}86%{opacity:1;transform:none}100%{opacity:0;transform:translateY(-3px)}}
 @keyframes ah-sx{from{transform:scaleX(0)}to{transform:scaleX(1)}}
 @keyframes ah-sxout{to{transform:scaleX(0)}}
 @keyframes ah-pop{0%{opacity:0;transform:scale(.25)}35%{opacity:1}100%{opacity:1;transform:scale(1)}}
@@ -145,8 +142,8 @@ ${p}.animate .rest{animation:ah-rest .45s ease-out var(--d) both}
 ${flights}
 ${toRule}
 
-${p} .replay{position:absolute;top:14px;right:16px;font-family:'JetBrains Mono Variable',ui-monospace,monospace;font-size:10px;
- letter-spacing:.14em;color:${MUTED};background:${PAPER};border:1px solid ${RULE};border-radius:4px;padding:5px 9px;
+${p} .replay{position:absolute;top:12px;right:14px;font-family:var(--font-sans,'Inter Variable',system-ui,sans-serif);font-size:12px;
+ font-weight:500;color:${MUTED};background:${PAPER};border:1px solid ${RULE};border-radius:4px;padding:5px 9px;
  cursor:pointer;opacity:0;transition:opacity .18s ease,color .18s ease,border-color .18s ease}
 ${p}:hover .replay,${p} .replay:focus-visible{opacity:1}
 ${p} .replay:hover{color:${INK};border-color:#B9C0BD}
@@ -212,7 +209,6 @@ export function AssembleHero({ brand, orgName, seed, storageKey }: {
   for (let x = motif.grid; x < MAP_W; x += motif.grid) gridLines.push(`M${x} 0V${MAP_H}`);
   for (let y = motif.grid; y < MAP_H; y += motif.grid) gridLines.push(`M0 ${y}H${MAP_W}`);
 
-  const capWindows: Array<[number, number]> = [[0.45, 1.85], [1.85, 3.15], [3.15, 4.5]];
 
   return (
     <div className={`ah-${id}${run ? ' animate' : ''}`}>
@@ -267,15 +263,6 @@ export function AssembleHero({ brand, orgName, seed, storageKey }: {
           ))}
         </g>
 
-        {/* ── narration ──────────────────────────────────────────── */}
-        <text className="fade" x={LX} y="52" fontSize="11" letterSpacing="3.3" fill={MUTED} style={v('--d', t(0.05))}>FUNDIR.AI</text>
-        {cfg.captions.slice(0, 3).map((c, i) => (
-          <text key={i} className="cap" x={LX} y="80" fontSize="13" letterSpacing="2.4" fill={INK}
-            style={{ ['--d' as string]: t(capWindows[i][0]), ['--l' as string]: t(capWindows[i][1] - capWindows[i][0]) } as React.CSSProperties}>
-            {c.toUpperCase()}
-          </text>
-        ))}
-
         {/* ── the flag beat ──────────────────────────────────────── */}
         {pieces.length > 0 && (
           <g className="fb-band">
@@ -313,25 +300,10 @@ export function AssembleHero({ brand, orgName, seed, storageKey }: {
             )}
           </>
         )}
-        {!logo && <text className="rest" x={LX} y={LY + 90} fontSize="44" fontWeight="800" fill={accents[0]} style={{ fontFamily: "'Inter Variable',system-ui,sans-serif", ['--d' as string]: t(4.7) } as React.CSSProperties}>{orgName}</text>}
-
-        {cfg.tagline && (
-          <text className="rest" x={LX} y={LY + (box?.h ?? LH) + 36} fontSize="11" letterSpacing="2.4" fill={MUTED} style={v('--d', t(5.25))}>
-            {cfg.tagline.toUpperCase()}
-          </text>
-        )}
-        {cfg.stats.length > 0 && (
-          <text className="rest" x={LX} y={LY + (box?.h ?? LH) + 66} fontSize="12.5" letterSpacing="1.2" style={v('--d', t(5.35))}>
-            {cfg.stats.map((s, i) => (
-              <React.Fragment key={i}>
-                <tspan dx={i ? 26 : 0} fill={(brand.palette ?? accents)[i % (brand.palette ?? accents).length]} fontWeight="700">{s.value}</tspan>
-                <tspan fill={MUTED}> {s.label.toUpperCase()}</tspan>
-              </React.Fragment>
-            ))}
-          </text>
-        )}
+        {/* Without a logo on file, the name stands in, set like the dashboard's headings. */}
+        {!logo && <text className="rest" x={LX} y={VH / 2 + 18} fontSize="52" fill={INK} letterSpacing="-0.9" style={v('--d', t(4.7))}>{orgName}</text>}
       </svg>
-      <button type="button" className="replay" onClick={() => { setRun(true); setNonce(n => n + 1); }}>REPLAY</button>
+      <button type="button" className="replay" onClick={() => { setRun(true); setNonce(n => n + 1); }}>Replay</button>
     </div>
   );
 }

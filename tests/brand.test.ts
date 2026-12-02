@@ -18,7 +18,7 @@ const record = {
     logo: { url: 'data:image/png;base64,iVBORw0KGgo=', width: 400, height: 180, wordmarkFromX: 120,
       pieces: [piece({ color: '#0A7F4F', cx: 20 }), piece({ color: '#D7263D', cx: 60 }), piece({ kind: 'flag', cx: 40, cy: 1 }), piece({ kind: 'detail', cx: 90 })] },
     palette: ['#0A7F4F', '#D7263D'],
-    hero: { scene: 'assemble', city: 'chicago', sites: 120, captions: ['120 sites'], tagline: 'Youth, together', stats: [{ value: '120', label: 'sites' }] },
+    hero: { scene: 'assemble', city: 'chicago', sites: 120, tagline: 'Youth, together' },
   },
   facts: [{ text: 'A cited fact', source: 'https://example.org/report' }, { text: 'Uncited', source: 'javascript:void(0)' }],
   setup: [{ key: 'record', status: 'done', label: 'Built', detail: 'd' }, { key: 'history', status: 'todo', label: 'History', detail: 'd' }, { key: 'x', status: 'weird', label: 'X', detail: 'd' }],
@@ -30,13 +30,13 @@ describe('brand records', () => {
     const b = parseBrand({
       logo: { url: '/brands/x/logo.webp', width: 500, height: 225, pieces: [piece(), piece({ d: 'M0 0<script>' }), piece({ color: 'red' })], rule: { x: 1, y: 2, w: 3, h: 1, color: '#F69021' } },
       palette: ['#05559D', 'not-a-color'],
-      hero: { scene: 'assemble', city: 'Chicago', sites: 9999, captions: ['a', 'b', 'c', 'd'], tagline: 'T', stats: [{ value: '1', label: 'x' }, { value: 2 }] },
+      hero: { scene: 'assemble', city: 'Chicago', sites: 9999, tagline: 'T', captions: ['ignored'], stats: [{ value: '1', label: 'ignored' }] },
     })!;
     expect(b.logo!.pieces).toHaveLength(1);
     expect(b.logo!.rule!.color).toBe('#F69021');
     expect(b.palette).toEqual(['#05559D']);
-    expect(b.hero).toMatchObject({ scene: 'assemble', city: 'chicago', sites: 400, captions: ['a', 'b', 'c'], stats: [{ value: '1', label: 'x' }] });
-    expect(parseBrand({ hero: { scene: 'assemble', sites: 239, dots: 60.4, captions: [], tagline: '', stats: [] } })!.hero).toMatchObject({ sites: 239, dots: 60 });
+    expect(b.hero).toEqual({ scene: 'assemble', city: 'chicago', sites: 400, tagline: 'T' });
+    expect(parseBrand({ hero: { scene: 'assemble', sites: 239, dots: 60.4 } })!.hero).toMatchObject({ sites: 239, dots: 60 });
     expect(parseBrand({ hero: { scene: 'assemble', sites: 239 } })!.hero).not.toHaveProperty('dots');
     expect(parseBrand({ logo: { url: 'javascript:alert(1)', width: 1, height: 1 } })).toBeNull();
     expect(parseBrand({ hero: { scene: 'unknown' } })).toBeNull();

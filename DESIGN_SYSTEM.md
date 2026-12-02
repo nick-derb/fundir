@@ -93,11 +93,16 @@ Light                              Dark
 
 | Family | Token | Used for |
 |---|---|---|
-| Geist (sans) | `var(--font-geist-sans)` | All UI prose, headings, labels |
-| Geist Mono   | `var(--font-geist-mono)` | All numerals — $, scores, confidence, EINs, dates, IDs, % |
+| Inter (sans) | `var(--font-sans)` | All UI prose, labels, buttons, section headings |
+| Instrument Serif | `var(--font-display)` | Display headings (the dashboard greeting, page titles) |
+| JetBrains Mono | `var(--font-mono)` | Numerals in tables and KPI values: $, scores, EINs, dates, % |
 
-Loaded via `next/font` in [`app/layout.tsx`](app/layout.tsx). All mono text
+Loaded via Fontsource in [`app/layout.tsx`](app/layout.tsx). All mono text
 sets `font-variant-numeric: tabular-nums` so columns of numbers align.
+
+**Sentence case everywhere.** No all-caps labels, eyebrows, taglines or
+buttons, and no wide letter-spacing (see "Design and copy style" in
+`AGENTS.md`). Older uppercase tags in existing screens are legacy; don't copy them.
 
 **Scale** (Tailwind utility · size/leading · weight · tracking)
 
@@ -112,7 +117,7 @@ sets `font-variant-numeric: tabular-nums` so columns of numbers align.
 | `text-data`    | 14 / 20 | 500 | — | (mono) Inline data cells |
 | `text-kpi`     | 28 / 32 | 600 | -0.01em | (mono) KpiCard value |
 | `text-caption` | 12 / 18 | 400 | — | Secondary line under headings |
-| `text-eyebrow` | 11 / 14 | 600 | 0.08em | UPPERCASE section labels (`text-secondary`) |
+| `text-eyebrow` | 12 / 16 | 500 | — | Sentence-case section labels (`text-secondary`) |
 
 ### §1.3 Shape, border, elevation
 
@@ -150,7 +155,7 @@ for things meant to convey state — opacity changes hide state.
 `bg-surface border border-hairline rounded-sm` · padding `px-4 py-3` · contents:
 
 ```
-[eyebrow uppercase text-secondary  ]   ← label, e.g. "Tracked"
+[eyebrow text-secondary            ]   ← label, e.g. "Tracked"
 [font-mono text-kpi  text-primary  ]   ← value, e.g. "197"
 [text-caption text-tertiary        ]   ← caption, e.g. "12 high-match"
 ```
@@ -166,23 +171,23 @@ Reference: [`app/dashboard/page.tsx`](app/dashboard/page.tsx) → `<KpiCard>` he
 For Pursue / Maybe / Skip, dashboard sub-sections, and panel sub-divisions.
 
 ```
-[●] EYEBROW LABEL  font-mono count
+[●] Eyebrow label  font-mono count
 ```
 
 - 1.5px semantic dot
-- `text-eyebrow uppercase text-primary` label
+- `text-eyebrow text-primary` label (sentence case)
 - `font-mono text-caption text-secondary` count
 
 Used by [`<RecommendationGroup>`](components/ui/recommendation-group.tsx).
 
-### §2.3 Quiet uppercase status tag (text only, no fill)
+### §2.3 Quiet status tag (text only, no fill)
 
 For relationship state (Existing / Prospect / Declined / Dormant), action verb
 (Deepen / Open / Monitor), tracked_status, etc. Color reads from the text
 token; no chip background.
 
 ```
-text-eyebrow uppercase tracking-wider text-{success|accent|tertiary|...}
+text-eyebrow text-{success|accent|tertiary|...}   (sentence case)
 ```
 
 ### §2.4 Risk-flag row (3px left border + uppercase tag)
@@ -323,7 +328,7 @@ Before extending Phase 1+ to other screens, the following must hold on
 
 - [x] No drop shadows on static cards
 - [x] No default-emerald (`#0d9488`); accent is `--accent`
-- [x] No solid-fill status cards — flags read as 3px left border + uppercase tag
+- [x] No solid-fill status cards — flags read as 3px left border + quiet tag
 - [x] One radius system — `rounded-sm` everywhere; `rounded-full` only on
       avatars / status dots
 - [x] All data displayed in mono tabular numerals
