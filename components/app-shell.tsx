@@ -111,6 +111,8 @@ interface AppShellProps {
   isAdmin?: boolean;
   availableOrgs?: Array<{ id: string; name: string; org_code: string }>;
   currentOrgCode?: string;
+  /** The workspace's logo from its brand record. Pages that don't pass it reuse the one seen this session. */
+  orgLogoUrl?: string | null;
 }
 
 export function AppShell({
@@ -124,6 +126,7 @@ export function AppShell({
   isAdmin = false,
   availableOrgs = [],
   currentOrgCode,
+  orgLogoUrl: brandLogoUrl,
 }: AppShellProps) {
   const pathname = usePathname();
   const router   = useRouter();
@@ -236,7 +239,18 @@ export function AppShell({
   }
 
   const initials = orgName.split(' ').slice(0, 2).map(w => w[0]).join('').toUpperCase();
-  const orgLogoUrl = bundledLogoFor(currentOrgCode);
+  // A brand logo (organizations.profile_data.brand) is passed by the pages that load it and
+  // remembered for the session, so every page's sidebar shows it; CYC's ships with the app.
+  const [rememberedLogo, setRememberedLogo] = useState<string | null>(null);
+  useEffect(() => {
+    if (!currentOrgCode) return;
+    const key = `fundir:logo:${currentOrgCode}`;
+    try {
+      if (brandLogoUrl) sessionStorage.setItem(key, brandLogoUrl);
+      else setRememberedLogo(sessionStorage.getItem(key));
+    } catch { /* private mode */ }
+  }, [currentOrgCode, brandLogoUrl]);
+  const orgLogoUrl = brandLogoUrl ?? rememberedLogo ?? bundledLogoFor(currentOrgCode);
 
   return (
     <OrgProvider name={orgName} code={currentOrgCode}>

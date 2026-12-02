@@ -20,6 +20,10 @@ import {
 import type { Brief } from '@/lib/brief';
 import type { ReportSummary, Breakdown } from '@/lib/grant-report';
 import { CycHeroTransform } from '@/components/cyc-hero-transform';
+import { TenantHero } from '@/components/tenant-hero';
+import { SetupChecklist } from './setup-checklist';
+import type { TenantBrand } from '@/lib/brand/types';
+import type { SetupState } from '@/lib/setup-steps';
 import { BRIEF_CSS, BriefSection, DoToday, AskYourBoard, useBriefSeen, useNow, briefSummary } from './brief-section';
 import { OrgName } from '@/components/org-context';
 
@@ -43,6 +47,10 @@ export interface DashData {
   todayEvents: { time: string; title: string; meta: string; dot: string }[];
   needs: { icon: string; text: string }[];
   calendarConnected: boolean;
+  /** The workspace's hero, from its brand record (lib/brand). Absent: CYC's, when isCyc. */
+  hero?: { brand: TenantBrand; orgName: string; seed: string } | null;
+  /** The beta setup checklist, while a new workspace is still being built. */
+  setup?: SetupState | null;
 }
 type Tone = 'accent' | 'neutral' | 'info' | 'warning';
 
@@ -134,8 +142,10 @@ export function DashboardView({ data, brief, trackSeen = true }: { data: DashDat
     <div className="dv-root" ref={rootRef} style={{ background: 'var(--bg-page)', padding: '22px 26px 40px' }}>
       <style dangerouslySetInnerHTML={{ __html: CSS + BRIEF_CSS }} />
 
-      {/* The tenant's hero. CYC's skyline-to-wordmark sequence plays once per browser session, then rests. */}
-      {data.isCyc && <div style={{ marginBottom: 18 }}><CycHeroTransform /></div>}
+      {/* The tenant's hero, from its brand record; each plays once per browser session, then rests. */}
+      {data.hero?.brand.hero
+        ? <div style={{ marginBottom: 18 }}><TenantHero brand={data.hero.brand} orgName={data.hero.orgName} seed={data.hero.seed} /></div>
+        : data.isCyc && <div style={{ marginBottom: 18 }}><CycHeroTransform /></div>}
 
       {/* header */}
       <div className="fd-page-head" style={{ marginBottom: 16 }}>
@@ -149,6 +159,8 @@ export function DashboardView({ data, brief, trackSeen = true }: { data: DashDat
           <a href="https://outlook.office.com/mail/" target="_blank" rel="noreferrer" className="fd-btn-primary"><Mail style={{ width: 13, height: 13 }} />Open Outlook</a>
         </div>
       </div>
+
+      {data.setup && <SetupChecklist setup={data.setup} />}
 
       {/* KPI strip */}
       <div className="fd-stats" style={{ marginBottom: 18 }}>

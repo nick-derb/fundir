@@ -43,3 +43,7 @@ qa-screenshots/
 
 # local IRS bulk ZIP cache (ingest-990-local)
 .cache/
+
+# prospect preview records and their assets: pitches stay out of the (public) repo; production reads prospect_previews
+lib/prospects/records/
+public/prospects/
