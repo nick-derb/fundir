@@ -6,10 +6,12 @@ import './globals.css';
 import { RecoveryDetector } from '@/components/recovery-detector';
 import { ImpersonationBanner } from '@/components/impersonation-banner';
 import { getImpersonation } from '@/lib/impersonation';
+import site from '@/lib/site/site.json';
 
 export const metadata: Metadata = {
   title: 'Fundir — AI Grant Intelligence',
-  description: 'AI-powered grant intelligence for nonprofits. Discover, score, and track federal grant opportunities.',
+  // The landing page, the about page and the request-access page set their own; this covers the rest (sign-in, legal).
+  description: site.description,
 };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {

@@ -42,6 +42,7 @@ export function LegalShell({
           <Link href="/privacy" style={{ color: MUTE, textDecoration: 'none' }}>Privacy Policy</Link>
           <Link href="/terms" style={{ color: MUTE, textDecoration: 'none' }}>Terms of Service</Link>
           <Link href="/" style={{ color: MUTE, textDecoration: 'none' }}>Home</Link>
+          <Link href="/about" style={{ color: MUTE, textDecoration: 'none' }}>About</Link>
           <span style={{ marginLeft: 'auto', color: FAINT }}>
             <a href="mailto:nickderbis@gmail.com" style={{ color: MUTE, textDecoration: 'none' }}>nickderbis@gmail.com</a>
           </span>
