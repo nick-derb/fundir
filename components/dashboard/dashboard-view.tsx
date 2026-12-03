@@ -48,7 +48,7 @@ export interface DashData {
   needs: { icon: string; text: string }[];
   calendarConnected: boolean;
   /** The workspace's hero, from its brand record (lib/brand). Absent: CYC's, when isCyc. */
-  hero?: { brand: TenantBrand; orgName: string; seed: string } | null;
+  hero?: { brand: TenantBrand; orgName: string; seed: string; played?: boolean } | null;
   /** The beta setup checklist, while a new workspace is still being built. */
   setup?: SetupState | null;
 }
@@ -143,7 +143,9 @@ export function DashboardView({ data, brief, trackSeen = true }: { data: DashDat
       <style dangerouslySetInnerHTML={{ __html: CSS + BRIEF_CSS }} />
 
       {/* The tenant's hero, from its brand record; each plays once per browser session, then rests. */}
-      {data.hero?.brand.hero
+      {data.hero?.brand.hero?.scene === 'assemble' && data.hero.brand.hero.dock
+        ? <TenantHero brand={data.hero.brand} orgName={data.hero.orgName} seed={data.hero.seed} played={data.hero.played} />
+        : data.hero?.brand.hero
         ? <div style={{ marginBottom: 18 }}><TenantHero brand={data.hero.brand} orgName={data.hero.orgName} seed={data.hero.seed} /></div>
         : data.isCyc && <div style={{ marginBottom: 18 }}><CycHeroTransform /></div>}
 
