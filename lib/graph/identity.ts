@@ -55,6 +55,18 @@ export interface ResolvedRecipient {
     cost_micro_cents: number;
     reasoning:        string;
   };
+  /** Set when the name could have been one of several known recipients but
+   *  adjudication was off: it was recorded as its own recipient, flagged
+   *  (recipients.metadata.review) for someone to merge or confirm later. */
+  review?: {
+    reason:        'ambiguous';
+    candidate_ids: string[];
+  };
+}
+
+export interface ResolveRecipientOptions {
+  /** Send ambiguous names to Claude (default true). False never calls Claude. */
+  adjudicate?: boolean;
 }
 
 // Threshold below which we don't trust a fuzzy match. Decision 3.
@@ -131,7 +143,7 @@ function scoreCandidate(
  * returns it. NEVER throws on a no-match — that case is the common
  * one for 990-PF name-only entries.
  */
-export async function resolveRecipient(input: ResolveRecipientInput): Promise<ResolvedRecipient> {
+export async function resolveRecipient(input: ResolveRecipientInput, opts: ResolveRecipientOptions = {}): Promise<ResolvedRecipient> {
   // Step 1: EIN-exact.
   if (input.ein) {
     const hit = await findRecipientByEin(input.ein);
@@ -182,6 +194,18 @@ export async function resolveRecipient(input: ResolveRecipientInput): Promise<Re
   // Below LOW = no plausible candidate → skip Tier 3, insert fresh.
   const grayBandCandidates = scoredCandidates.filter(c => c.scoring.total >= TIER3_GRAY_LOW);
   const topInGrayBand = best && best.scoring.total >= TIER3_GRAY_LOW && best.scoring.total <= TIER3_GRAY_HIGH;
+  if (grayBandCandidates.length >= 2 && topInGrayBand && opts.adjudicate === false) {
+    // No budget for Claude: don't guess between the candidates. Record the
+    // name as its own recipient and flag it, so the choice is made later.
+    const candidate_ids = grayBandCandidates.slice(0, 5).map(c => c.candidate.id);
+    const inserted = await upsertRecipient({
+      ein:       null,
+      name:      input.name,
+      ntee_code: input.ntee_code ?? null,
+      metadata:  { ...(input.metadata ?? {}), ...(input.state ? { state: input.state } : {}), review: { reason: 'ambiguous', candidate_ids } },
+    });
+    return { recipient: inserted, confidence: 1.0, source: 'inserted', review: { reason: 'ambiguous', candidate_ids } };
+  }
   if (grayBandCandidates.length >= 2 && topInGrayBand) {
     const adjInput: AdjudicationInput = {
       raw_name:    input.name,

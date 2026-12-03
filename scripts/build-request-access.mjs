@@ -11,13 +11,14 @@
 // public/request-access/, then run:  node scripts/build-request-access.mjs
 //
 // The pulled template stays pristine. This script only (1) rewrites its relative
-// paths to absolute /landing//request-access URLs, (2) sets a real <title>, and
+// paths to absolute /landing//request-access URLs, (2) sets the title and search tags, and
 // (3) swaps the design's mailto: submit for a POST to /api/request-access, which
 // emails the request to nickderbis@gmail.com server-side.
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { applySeo } from './lib/seo-head.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = join(root, 'public', 'request-access', 'RequestAccess.dc.html');
@@ -33,8 +34,13 @@ html = html
   .replace(/src="\.\.\/\.\.\/assets\/fundir-mark\.png"/g, 'src="/landing/assets/fundir-mark.png"')
   .replace(/href="\.\.\/landing-page\/LandingPage\.dc\.html"/g, 'href="/"');
 
-// 2. Real <title>.
-html = html.replace(/<head>/i, '<head>\n<title>Request access — Fundir</title>');
+// 2. Title, language, description, canonical address and social card
+//    (scripts/lib/seo-head.mjs).
+html = applySeo(html, {
+  path: '/onboarding',
+  title: 'Request access · Fundir',
+  description: 'Request access to the Fundir beta for your nonprofit development team. Fundir is onboarding a small number of teams and replies within 24 hours.',
+});
 
 // 3. Server-side delivery: replace the design's mailto: submit with a POST to the
 //    API route (which emails nickderbis@gmail.com). Everything else in the design's
