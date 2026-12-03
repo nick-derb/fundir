@@ -13,8 +13,12 @@
 //   npx tsx scripts/ingest-990-local.ts --smoke                 # 3 EINs, dry run, no writes
 //   npx tsx scripts/ingest-990-local.ts --years 2024,2025       # dry run
 //   npx tsx scripts/ingest-990-local.ts --years 2024,2025 --commit --cost-cap-cents 2000
+//   npx tsx scripts/ingest-990-local.ts --years 2024,2025 --commit --no-claude   # $0: never calls Claude
 //
-// Spend is printed after every filing; the run stops itself at the cap.
+// Spend is printed after every filing. Once the cap is spent (or from the start,
+// with --no-claude or --cost-cap-cents 0) Claude is not called again: ambiguous
+// grantee names are recorded as their own recipients and flagged for review
+// (lib/ingest/claude-budget.ts, lib/graph/identity.ts), and the run carries on.
 // Idempotent: filings already recorded in ingest_state are skipped.
 
 import { readFileSync } from 'node:fs';
@@ -62,7 +66,9 @@ async function main() {
   const SMOKE = has('--smoke');
   const years = (arg('--years') ?? '2024,2025').split(',').map(Number).filter(Boolean);
   const limit = Number(arg('--limit')) || (SMOKE ? 3 : Infinity);
-  const costCap = (Number(arg('--cost-cap-cents')) || 2000) * 10_000; // micro-cents
+  const { claudeBudget, canAdjudicate } = await import('@/lib/ingest/claude-budget');
+  const budget = claudeBudget(process.argv);
+  const costCap = budget.capMicroCents;
 
   const { createServerClient } = await import('@/lib/supabase');
   const { fetchIndexRows, readZipEntries, readZipMember, findEntry, zipUrl, memberName } = await import('@/lib/ingest/irs-bulk');
@@ -101,12 +107,13 @@ async function main() {
     (seeds ?? []).forEach(r => add((r.funder as unknown as { ein: string | null } | null)?.ein));
   }
   const scope = [...eins].slice(0, limit);
-  console.log(`${COMMIT ? 'COMMIT' : 'DRY RUN'} · ${scope.length} funder EIN(s) · years ${years.join(', ')} · Claude cap ${usd(costCap)}`);
+  console.log(`${COMMIT ? 'COMMIT' : 'DRY RUN'} · ${scope.length} funder EIN(s) · years ${years.join(', ')} · ${budget.enabled ? `Claude cap ${usd(costCap)}` : 'Claude off ($0)'}`);
 
   const irsSource = COMMIT ? await ensureSource(db, { source_type: 'irs_990_xml', source_name: 'IRS Form 990 series e-file XML (bulk publication)', raw_reference: 'irs:990:bulk', source_url: 'https://www.irs.gov/charities-non-profits/form-990-series-downloads', confidence: 0.95 }) : null;
 
   let filings = 0, grants = 0, seats = 0, skipped = 0, costMicro = 0;
   const breakdown = { ein_exact: 0, fuzzy: 0, claude: 0, inserted: 0 };
+  let forReview = 0, capNoticeShown = !budget.enabled;
   const zipCache = new Map<string, Awaited<ReturnType<typeof readZipEntries>>>();
 
   for (const year of years) {
@@ -159,11 +166,13 @@ async function main() {
         const source = `990xml:${parsed.funder_ein}:${parsed.fiscal_year}`;
         let grantErrors = 0;
         for (const g of parsed.grants) {
-          if (costMicro > costCap) { console.log(`\n  ⛔ Claude cost cap reached (${usd(costMicro)} > ${usd(costCap)}) — stopping before further adjudication.`); await finish(); return; }
+          const adjudicate = canAdjudicate(budget, costMicro);
+          if (!adjudicate && !capNoticeShown) { capNoticeShown = true; console.log(`\n  Claude budget spent (${usd(costMicro)} of ${usd(costCap)}): ambiguous names now go to the review list.`); }
           try {
             await withRetry(async () => {
-              const resolved = await resolveRecipient({ ein: g.recipient_ein, name: g.recipient_name, state: g.recipient_state, purpose: g.purpose, metadata: { city: g.recipient_city, ...(g.irc_section ? { irc_section: g.irc_section } : {}) } });
+              const resolved = await resolveRecipient({ ein: g.recipient_ein, name: g.recipient_name, state: g.recipient_state, purpose: g.purpose, metadata: { city: g.recipient_city, ...(g.irc_section ? { irc_section: g.irc_section } : {}) } }, { adjudicate });
               breakdown[resolved.source === 'ein-exact' ? 'ein_exact' : resolved.source] += 1;
+              if (resolved.review) forReview += 1;
               if (resolved.adjudication) { costMicro += resolved.adjudication.cost_micro_cents; }
               const recipientOrg = await ensureOrganization(db, { name: resolved.recipient.name, ein: resolved.recipient.ein, type: 'nonprofit', recipientId: resolved.recipient.id, sourceId: filingSource, confidence: Math.min(0.95, resolved.confidence) });
               const row = await upsertGrantsMade({
@@ -216,8 +225,8 @@ async function main() {
 
   async function finish() {
     console.log(`\nDone — ${filings} filing(s) read, ${grants} funding events written, ${seats} board seats, ${skipped} already ingested.`);
-    console.log(`Recipient resolution: ${breakdown.ein_exact} EIN-exact · ${breakdown.fuzzy} fuzzy · ${breakdown.claude} Claude · ${breakdown.inserted} new recipients`);
-    console.log(`Claude spend this run: ${usd(costMicro)} (cap ${usd(costCap)}). RapidAPI: 0 calls. IRS/ProPublica: $0.`);
+    console.log(`Recipient resolution: ${breakdown.ein_exact} EIN-exact · ${breakdown.fuzzy} fuzzy · ${breakdown.claude} Claude · ${breakdown.inserted} new recipients (${forReview} flagged for review)`);
+    console.log(`Claude spend this run: ${usd(costMicro)} (${budget.enabled ? `cap ${usd(costCap)}` : 'Claude off'}). RapidAPI: 0 calls. IRS/ProPublica: $0.`);
     if (COMMIT && irsSource) console.log(`Provenance: every event cites its IRS ZIP member URL; source row ${irsSource}.`);
   }
 }
