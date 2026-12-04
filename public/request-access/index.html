@@ -106,7 +106,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#0C6B5A;box-sh
 </div>
 
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props="{&quot;adminEmail&quot;:{&quot;editor&quot;:&quot;text&quot;,&quot;default&quot;:&quot;nickderbis@gmail.com&quot;,&quot;tsType&quot;:&quot;string&quot;,&quot;section&quot;:&quot;Delivery&quot;}}">
+<script type="text/x-dc" data-dc-script>
 class Component extends DCLogic {
   componentDidMount() {
     const cv = document.querySelector('[data-ra-field]');
@@ -134,17 +134,6 @@ class Component extends DCLogic {
       if (bad) { req.find(el => el.style.borderColor === 'rgb(180, 69, 58)')?.focus(); return; }
 
       const d = Object.fromEntries(new FormData(form).entries());
-      const to = this.props.adminEmail || 'nickderbis@gmail.com';
-      const body = [
-        `Name: ${d.first || ''} ${d.last || ''}`.trim(),
-        `Email: ${d.email || ''}`,
-        `Organization: ${d.org || ''}`,
-        `Role: ${d.role || '—'}`,
-        `Team size: ${d.size || '—'}`,
-        '',
-        'Notes:',
-        d.notes || '—'
-      ].join('\n');
       fetch('/api/request-access', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) }).catch(function () {});
 
       const nameSlot = document.querySelector('[data-ra-name]');

@@ -7,13 +7,15 @@
 // runtime + design-system files (/landing/support.js, /landing/ds-base.js, the
 // tokens/bundle it loads, and the mark image) — only field.js is page-specific.
 //
-// TO UPDATE after tweaking in Claude Design: re-pull the template + field.js into
-// public/request-access/, then run:  node scripts/build-request-access.mjs
+// TO UPDATE after tweaking in Claude Design: re-pull the template into
+// templates/request-access/ (not public/, which anyone can download) and field.js
+// into public/request-access/, then run:  node scripts/build-request-access.mjs
 //
 // The pulled template stays pristine. This script only (1) rewrites its relative
-// paths to absolute /landing//request-access URLs, (2) sets the title and search tags, and
+// paths to absolute /landing//request-access URLs, (2) sets the title and search tags,
 // (3) swaps the design's mailto: submit for a POST to /api/request-access, which
-// emails the request to nickderbis@gmail.com server-side.
+// emails the request server-side to the address in REQUEST_ACCESS_TO, and
+// (4) drops the design's "admin email" setting, so no address is published.
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -21,8 +23,11 @@ import { dirname, join } from 'node:path';
 import { applySeo } from './lib/seo-head.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const SRC = join(root, 'public', 'request-access', 'RequestAccess.dc.html');
+const SRC = join(root, 'templates', 'request-access', 'RequestAccess.dc.html');
 const OUT = join(root, 'public', 'request-access', 'index.html');
+
+/** The only address the page may show: the example in the work-email field. */
+export const PLACEHOLDER_EMAIL = 'you@organization.org';
 
 let html = readFileSync(SRC, 'utf8');
 
@@ -42,13 +47,27 @@ html = applySeo(html, {
   description: 'Request access to the Fundir beta for your nonprofit development team. Fundir is onboarding a small number of teams and replies within 24 hours.',
 });
 
-// 3. Server-side delivery: replace the design's mailto: submit with a POST to the
-//    API route (which emails nickderbis@gmail.com). Everything else in the design's
-//    submit handler — validation, the "Request received" state — is left intact.
+// 3. Server-side delivery: replace the design's mailto: submit (the recipient,
+//    the message it composed and the redirect) with a POST to the API route.
+//    Everything else in the submit handler — validation, the "Request received"
+//    state — is left intact.
+const submit = /const to = this\.props\.adminEmail[\s\S]*?encodeURIComponent\(body\);/;
+if (!submit.test(html)) throw new Error('build-request-access: the design\'s mailto: submit has changed shape; update step 3.');
 html = html.replace(
-  /window\.location\.href = 'mailto:'[\s\S]*?encodeURIComponent\(body\);/,
+  submit,
   "fetch('/api/request-access', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) }).catch(function () {});",
 );
+
+// 4. The design's settings carried the recipient address as a default
+//    ("adminEmail"). The page needs no settings, so the attribute goes.
+html = html.replace(/(<script type="text\/x-dc" data-dc-script) data-props="[^"]*"/, '$1');
+
+// Never publish an address: anything that looks like one, other than the
+// field's example, stops the build.
+const leaked = [...new Set(html.match(/[\w.+-]+@[\w-]+\.[\w.-]+/g) ?? [])].filter(e => e !== PLACEHOLDER_EMAIL);
+if (leaked.length || /mailto:|adminEmail/.test(html)) {
+  throw new Error(`build-request-access: the page would publish an email address (${leaked.join(', ') || 'mailto/adminEmail'}); update steps 3 and 4.`);
+}
 
 writeFileSync(OUT, html);
 console.log('Wrote', OUT, '—', html.length, 'bytes');

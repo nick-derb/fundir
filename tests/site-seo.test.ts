@@ -92,6 +92,15 @@ describe('the static pages as built (scripts/build-landing.mjs, build-request-ac
     expect(meta(access, 'description')).toMatch(/^Request access to the Fundir beta/);
   });
 
+  it('publish no email address on the request-access page, and keep its design template off the web', () => {
+    const addresses = [...new Set(access.match(/[\w.+-]+@[\w-]+\.[\w.-]+/g) ?? [])];
+    expect(addresses).toEqual(['you@organization.org']);
+    expect(access).not.toMatch(/mailto:|adminEmail/);
+    expect(access).toContain("fetch('/api/request-access'");
+    expect(existsSync(join(root, 'public/request-access/RequestAccess.dc.html'))).toBe(false);
+    expect(existsSync(join(root, 'templates/request-access/RequestAccess.dc.html'))).toBe(true);
+  });
+
   it('can be rebuilt without doubling anything', () => {
     const page = '<!DOCTYPE html>\n<html>\n<head>\n<meta name="viewport" content="width=device-width">\n</head><body></body></html>';
     const opts = { path: '/x', title: 'A "quoted" <title>', description: 'D & d' };
