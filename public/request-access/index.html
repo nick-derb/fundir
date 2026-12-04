@@ -68,11 +68,11 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#0C6B5A;box-sh
 
 <form data-ra-form novalidate style="display:block">
 <div data-ra-two style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px">
-<label style="display:block"><span style="display:block;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:9.5px;letter-spacing:.13em;text-transform:uppercase;color:#9AA7A1;margin-bottom:7px">First name</span><input name="first" required autocomplete="given-name" style="width:100%;padding:12px 13px;font-size:14px;background:#fff;border:1px solid #DFE5E2;border-radius:5px;transition:border-color .15s,box-shadow .15s"></label>
-<label style="display:block"><span style="display:block;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:9.5px;letter-spacing:.13em;text-transform:uppercase;color:#9AA7A1;margin-bottom:7px">Last name</span><input name="last" required autocomplete="family-name" style="width:100%;padding:12px 13px;font-size:14px;background:#fff;border:1px solid #DFE5E2;border-radius:5px;transition:border-color .15s,box-shadow .15s"></label>
+<label style="display:block"><span style="display:block;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:9.5px;letter-spacing:.13em;text-transform:uppercase;color:#9AA7A1;margin-bottom:7px">First name</span><input name="first" required="required" autocomplete="given-name" style="width:100%;padding:12px 13px;font-size:14px;background:#fff;border:1px solid #DFE5E2;border-radius:5px;transition:border-color .15s,box-shadow .15s"></label>
+<label style="display:block"><span style="display:block;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:9.5px;letter-spacing:.13em;text-transform:uppercase;color:#9AA7A1;margin-bottom:7px">Last name</span><input name="last" required="required" autocomplete="family-name" style="width:100%;padding:12px 13px;font-size:14px;background:#fff;border:1px solid #DFE5E2;border-radius:5px;transition:border-color .15s,box-shadow .15s"></label>
 </div>
-<label style="display:block;margin-bottom:16px"><span style="display:block;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:9.5px;letter-spacing:.13em;text-transform:uppercase;color:#9AA7A1;margin-bottom:7px">Work email</span><input name="email" type="email" required autocomplete="email" placeholder="you@organization.org" style="width:100%;padding:12px 13px;font-size:14px;background:#fff;border:1px solid #DFE5E2;border-radius:5px;transition:border-color .15s,box-shadow .15s"></label>
-<label style="display:block;margin-bottom:16px"><span style="display:block;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:9.5px;letter-spacing:.13em;text-transform:uppercase;color:#9AA7A1;margin-bottom:7px">Organization</span><input name="org" required autocomplete="organization" style="width:100%;padding:12px 13px;font-size:14px;background:#fff;border:1px solid #DFE5E2;border-radius:5px;transition:border-color .15s,box-shadow .15s"></label>
+<label style="display:block;margin-bottom:16px"><span style="display:block;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:9.5px;letter-spacing:.13em;text-transform:uppercase;color:#9AA7A1;margin-bottom:7px">Work email</span><input name="email" type="email" required="required" autocomplete="email" placeholder="you@organization.org" style="width:100%;padding:12px 13px;font-size:14px;background:#fff;border:1px solid #DFE5E2;border-radius:5px;transition:border-color .15s,box-shadow .15s"></label>
+<label style="display:block;margin-bottom:16px"><span style="display:block;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:9.5px;letter-spacing:.13em;text-transform:uppercase;color:#9AA7A1;margin-bottom:7px">Organization</span><input name="org" required="required" autocomplete="organization" style="width:100%;padding:12px 13px;font-size:14px;background:#fff;border:1px solid #DFE5E2;border-radius:5px;transition:border-color .15s,box-shadow .15s"></label>
 <div data-ra-two style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px">
 <label style="display:block"><span style="display:block;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:9.5px;letter-spacing:.13em;text-transform:uppercase;color:#9AA7A1;margin-bottom:7px">Role</span><input name="role" autocomplete="organization-title" placeholder="Director of Development" style="width:100%;padding:12px 13px;font-size:14px;background:#fff;border:1px solid #DFE5E2;border-radius:5px;transition:border-color .15s,box-shadow .15s"></label>
 <label style="display:block"><span style="display:block;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:9.5px;letter-spacing:.13em;text-transform:uppercase;color:#9AA7A1;margin-bottom:7px">Development team size</span><select name="size" style="width:100%;padding:12px 13px;font-size:14px;background:#fff;border:1px solid #DFE5E2;border-radius:5px;appearance:none;transition:border-color .15s,box-shadow .15s"><option value="">Select</option><option>Just me</option><option>2 to 4</option><option>5 to 10</option><option>More than 10</option></select></label>
@@ -134,12 +134,25 @@ class Component extends DCLogic {
       if (bad) { req.find(el => el.style.borderColor === 'rgb(180, 69, 58)')?.focus(); return; }
 
       const d = Object.fromEntries(new FormData(form).entries());
-      fetch('/api/request-access', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) }).catch(function () {});
-
-      const nameSlot = document.querySelector('[data-ra-name]');
-      if (nameSlot && d.first) nameSlot.textContent = d.first.trim();
-      form.style.display = 'none';
-      if (done) done.style.display = 'block';
+      const button = form.querySelector('[data-ra-submit]');
+      const note = form.querySelector('[data-ra-note]');
+      const busy = on => { if (button) { button.disabled = on; button.style.opacity = on ? '.6' : ''; button.style.cursor = on ? 'default' : ''; } };
+      busy(true);
+      fetch('/api/request-access', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) })
+        .then(res => {
+          if (!res.ok) throw new Error('request-access ' + res.status);
+          const nameSlot = document.querySelector('[data-ra-name]');
+          if (nameSlot && d.first) nameSlot.textContent = d.first.trim();
+          form.style.display = 'none';
+          if (done) done.style.display = 'block';
+        })
+        .catch(() => {
+          busy(false);
+          if (!note) return;
+          note.setAttribute('role', 'alert');
+          Object.assign(note.style, { fontFamily: "'Inter',-apple-system,BlinkMacSystemFont,sans-serif", fontSize: '13px', letterSpacing: '0', textTransform: 'none', color: '#B4453A' });
+          note.textContent = 'Your request didn\u2019t go through. Please try again.';
+        });
     });
   }
 }

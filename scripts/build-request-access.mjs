@@ -13,9 +13,11 @@
 //
 // The pulled template stays pristine. This script only (1) rewrites its relative
 // paths to absolute /landing//request-access URLs, (2) sets the title and search tags,
-// (3) swaps the design's mailto: submit for a POST to /api/request-access, which
-// emails the request server-side to the address in REQUEST_ACCESS_TO, and
-// (4) drops the design's "admin email" setting, so no address is published.
+// (3) makes the required fields survive the render, so an incomplete form is
+// stopped, (4) swaps the design's mailto: submit for a POST to
+// /api/request-access, which emails the request server-side to the address in
+// REQUEST_ACCESS_TO, confirming only once the server has it, and (5) drops the
+// design's "admin email" setting, so no address is published.
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -47,18 +49,45 @@ html = applySeo(html, {
   description: 'Request access to the Fundir beta for your nonprofit development team. Fundir is onboarding a small number of teams and replies within 24 hours.',
 });
 
-// 3. Server-side delivery: replace the design's mailto: submit (the recipient,
-//    the message it composed and the redirect) with a POST to the API route.
-//    Everything else in the submit handler — validation, the "Request received"
-//    state — is left intact.
-const submit = /const to = this\.props\.adminEmail[\s\S]*?encodeURIComponent\(body\);/;
-if (!submit.test(html)) throw new Error('build-request-access: the design\'s mailto: submit has changed shape; update step 3.');
-html = html.replace(
-  submit,
-  "fetch('/api/request-access', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) }).catch(function () {});",
-);
+// 3. Required fields. The design marks them with a bare `required`, which the
+//    runtime hands to React as an empty string, and React drops it: the submit
+//    handler's `[required]` check then found nothing, and an empty form showed
+//    "Request received". `required="required"` survives the render.
+let requiredCount = 0;
+html = html.replace(/(<(?:input|select|textarea)\b[^>]*?\s)required(?=[\s/>])/g, (_, before) => {
+  requiredCount += 1;
+  return `${before}required="required"`;
+});
+if (!requiredCount) throw new Error('build-request-access: found no required fields in the design; update step 3.');
 
-// 4. The design's settings carried the recipient address as a default
+// 4. Server-side delivery: replace the design's mailto: submit (the recipient,
+//    the message it composed, the redirect and the "Request received" state)
+//    with a POST to the API route. The confirmation shows only once the server
+//    has the request; otherwise the visitor is told to try again. Validation
+//    above it is left intact.
+const submit = /const to = this\.props\.adminEmail[\s\S]*?if \(done\) done\.style\.display = 'block';/;
+if (!submit.test(html)) throw new Error('build-request-access: the design\'s mailto: submit has changed shape; update step 4.');
+html = html.replace(submit, () => `const button = form.querySelector('[data-ra-submit]');
+      const note = form.querySelector('[data-ra-note]');
+      const busy = on => { if (button) { button.disabled = on; button.style.opacity = on ? '.6' : ''; button.style.cursor = on ? 'default' : ''; } };
+      busy(true);
+      fetch('/api/request-access', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) })
+        .then(res => {
+          if (!res.ok) throw new Error('request-access ' + res.status);
+          const nameSlot = document.querySelector('[data-ra-name]');
+          if (nameSlot && d.first) nameSlot.textContent = d.first.trim();
+          form.style.display = 'none';
+          if (done) done.style.display = 'block';
+        })
+        .catch(() => {
+          busy(false);
+          if (!note) return;
+          note.setAttribute('role', 'alert');
+          Object.assign(note.style, { fontFamily: "'Inter',-apple-system,BlinkMacSystemFont,sans-serif", fontSize: '13px', letterSpacing: '0', textTransform: 'none', color: '#B4453A' });
+          note.textContent = 'Your request didn\\u2019t go through. Please try again.';
+        });`);
+
+// 5. The design's settings carried the recipient address as a default
 //    ("adminEmail"). The page needs no settings, so the attribute goes.
 html = html.replace(/(<script type="text\/x-dc" data-dc-script) data-props="[^"]*"/, '$1');
 
@@ -66,7 +95,7 @@ html = html.replace(/(<script type="text\/x-dc" data-dc-script) data-props="[^"]
 // field's example, stops the build.
 const leaked = [...new Set(html.match(/[\w.+-]+@[\w-]+\.[\w.-]+/g) ?? [])].filter(e => e !== PLACEHOLDER_EMAIL);
 if (leaked.length || /mailto:|adminEmail/.test(html)) {
-  throw new Error(`build-request-access: the page would publish an email address (${leaked.join(', ') || 'mailto/adminEmail'}); update steps 3 and 4.`);
+  throw new Error(`build-request-access: the page would publish an email address (${leaked.join(', ') || 'mailto/adminEmail'}); update steps 4 and 5.`);
 }
 
 writeFileSync(OUT, html);
