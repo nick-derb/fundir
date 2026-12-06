@@ -71,11 +71,13 @@ export async function POST(req: NextRequest) {
     if (!res.ok) {
       const detail = await res.text();
       console.error('[request-access] Resend error', res.status, detail);
-      return NextResponse.json({ ok: false, error: 'Email delivery failed' }, { status: 502 });
+      // The request is already in the log above, so the visitor's request is
+      // received; only the email to us failed. The form confirms on any 2xx.
+      return NextResponse.json({ ok: true, delivered: false });
     }
     return NextResponse.json({ ok: true, delivered: true });
   } catch (err) {
     console.error('[request-access] send failed', err);
-    return NextResponse.json({ ok: false, error: 'Email delivery failed' }, { status: 502 });
+    return NextResponse.json({ ok: true, delivered: false });
   }
 }
