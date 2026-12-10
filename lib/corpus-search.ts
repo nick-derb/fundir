@@ -7,7 +7,7 @@
  * embeddings) becomes a vector that ranks every embedded grant on file.
  *
  * Backed by the pgvector HNSW index + nearest_grants / nearest_grants_for_org
- * RPCs created in supabase/tier1b_corpus_search.sql.
+ * functions in supabase/migrations/20261210_corpus_and_recipient_search.sql.
  */
 
 import { createServerClient } from '@/lib/supabase';
