@@ -22,7 +22,7 @@ exists; migrations have been applied incrementally and some live only in SQL fil
 | `pipeline_runs` | `id`, `run_id`, `org_id`, `started_at`, `completed_at`, `grants_discovered`, counts, `duration_seconds`, `errors` | RLS via org membership. |
 | `grant_notes`, `grant_tasks`, `document_analyses` | each has `org_id` | RLS hardened in [supabase/qa_rls_hardening.sql](supabase/qa_rls_hardening.sql). |
 | `org_outcomes` | `org_id`, `match_id`, `agency_code`, `aln_code`, `outcome` ('awarded'\|'rejected'), `decided_at` | Populated by trigger when `match_results.pipeline_stage` flips to awarded/rejected. Tier 1C. |
-| pgvector | `grant_opportunities.embedding` (HNSW, cosine), RPCs `nearest_grants`, `nearest_grants_for_org` | [supabase/tier1b_corpus_search.sql](supabase/tier1b_corpus_search.sql). |
+| pgvector | `grant_opportunities.embedding` (HNSW, cosine), RPCs `nearest_grants`, `nearest_grants_for_org` | [supabase/migrations/20261210_corpus_and_recipient_search.sql](supabase/migrations/20261210_corpus_and_recipient_search.sql). |
 
 ### The composite engine — actually 5-factor, not 4
 

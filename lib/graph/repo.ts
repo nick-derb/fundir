@@ -148,27 +148,19 @@ export async function findRecipientCandidates(
   const limit = opts?.limit ?? 10;
   const db = createServerClient();
 
-  // pg_trgm similarity threshold is implicit — we sort by similarity
-  // and let the caller decide the score cutoff. Postgres returns rows
-  // ordered by `name <-> $1` (trigram distance, smaller = closer).
-  const sql = `
-    SELECT r.*, similarity(r.name, $1) AS sim
-      FROM recipients r
-      WHERE r.name % $1
-        ${opts?.state       ? `AND r.metadata->>'state' = $2` : ''}
-        ${opts?.ntee_prefix ? `AND r.ntee_code LIKE $${opts?.state ? 3 : 2} || '%'` : ''}
-      ORDER BY r.name <-> $1
-      LIMIT ${limit}
-  `;
-  const params: string[] = [name];
-  if (opts?.state)       params.push(opts.state);
-  if (opts?.ntee_prefix) params.push(opts.ntee_prefix);
-
-  const { data, error } = await db.rpc('exec_sql', { sql, params });
+  // find_recipient_candidates (supabase/migrations/20261210_corpus_and_
+  // recipient_search.sql) returns rows ordered by trigram distance; the
+  // caller scores them and decides the cutoff.
+  const { data, error } = await db.rpc('find_recipient_candidates', {
+    p_name:        name,
+    p_state:       opts?.state ?? null,
+    p_ntee_prefix: opts?.ntee_prefix ?? null,
+    p_limit:       limit,
+  });
   if (error) {
-    // exec_sql RPC may not exist on a fresh project; fall back to the
+    // The function may not exist on a fresh project; fall back to the
     // standard query builder with an `ilike` prefix (less precise but
-    // works against any Supabase project without extra RPCs).
+    // works against any Supabase project without extra functions).
     const { data: fb, error: fbErr } = await db
       .from('recipients')
       .select('*')

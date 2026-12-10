@@ -69,7 +69,7 @@ programs"* — and runs:
    + a cleaned semantic query ([app/api/search/route.ts:51-72](app/api/search/route.ts#L51-L72)).
 2. **OpenAI embeds** the cleaned query.
 3. **pgvector retrieves** the top-K nearest grants from the unified corpus
-   using HNSW cosine ([supabase/tier1b_corpus_search.sql](supabase/tier1b_corpus_search.sql)).
+   using HNSW cosine ([supabase/migrations/20261210_corpus_and_recipient_search.sql](supabase/migrations/20261210_corpus_and_recipient_search.sql)).
 4. **Structured post-filter** applies the parsed constraints
    ([app/api/search/route.ts:127-180](app/api/search/route.ts#L127-L180)).
 
