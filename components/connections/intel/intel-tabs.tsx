@@ -1,6 +1,6 @@
 'use client';
 
-// The Connections console root: seven tabs on one strip with a sliding
+// The Connections console root: the tabs on one strip with a sliding
 // indicator, the lead drawer mounted once above everything, and the URL as
 // the source of truth (?tab=, ?lead=, ?focus=) so any view is linkable.
 
@@ -22,10 +22,11 @@ import { PersonPeek } from './person-peek';
 import { RefreshPanel } from './refresh-panel';
 import { TargetsPanel } from './targets-panel';
 import { RefreshCw, Download, Building2 } from 'lucide-react';
+import { BoardMappingView, type MappingView } from '@/components/connections/board-mapping/board-mapping-view';
 
-type TabKey = 'discover' | 'pipeline' | 'paths' | 'people' | 'map' | 'organizations' | 'relationships' | 'network' | 'funders';
+type TabKey = 'discover' | 'pipeline' | 'mapping' | 'paths' | 'people' | 'map' | 'organizations' | 'relationships' | 'network' | 'funders';
 const TABS: Array<{ key: TabKey; label: string }> = [
-  { key: 'discover', label: 'Discover' }, { key: 'pipeline', label: 'Pipeline' }, { key: 'paths', label: 'Warm paths' }, { key: 'people', label: 'People' }, { key: 'map', label: 'Map' },
+  { key: 'discover', label: 'Discover' }, { key: 'pipeline', label: 'Pipeline' }, { key: 'mapping', label: 'Board mapping' }, { key: 'paths', label: 'Warm paths' }, { key: 'people', label: 'People' }, { key: 'map', label: 'Map' },
   { key: 'organizations', label: 'Organizations' }, { key: 'relationships', label: 'Relationships' },
   { key: 'network', label: 'Our network' }, { key: 'funders', label: 'Funder boards' },
 ];
@@ -90,7 +91,7 @@ function IntelInner({ people, kpis, network, leads: initialLeads, insights: init
       <style dangerouslySetInnerHTML={{ __html: CSS }} />
       <div ref={stripRef} role="tablist" aria-label="Connections views" style={{ position: 'relative', display: 'flex', alignItems: 'stretch', borderBottom: '1px solid var(--border-hairline)', background: 'var(--bg-surface)', padding: '0 26px', overflowX: 'auto' }}>
         {TABS.map(t => (
-          <button key={t.key} type="button" role="tab" data-tab={t.key} aria-selected={t.key === tab} className="ni-tab" onClick={() => setParams({ tab: t.key, lead: t.key === 'discover' || t.key === 'paths' || t.key === 'pipeline' ? leadId : null, person: t.key === 'people' ? personId : null, kind: null, q: null })}>
+          <button key={t.key} type="button" role="tab" data-tab={t.key} aria-selected={t.key === tab} className="ni-tab" onClick={() => setParams({ tab: t.key, lead: t.key === 'discover' || t.key === 'paths' || t.key === 'pipeline' ? leadId : null, person: t.key === 'people' ? personId : null, kind: null, q: null, bm: null })}>
             <span style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '11px 14px', whiteSpace: 'nowrap', fontSize: 12.5, fontFamily: 'var(--font-sans)' }}>
               {t.label}
               {counts[t.key] !== undefined && <i style={{ fontStyle: 'normal', fontFamily: MONO, fontSize: 9, color: 'var(--text-tertiary)', opacity: t.key === tab ? 1 : 0.7 }}>{counts[t.key]}</i>}
@@ -108,6 +109,7 @@ function IntelInner({ people, kpis, network, leads: initialLeads, insights: init
 
       {tab === 'discover' && <DiscoverView leads={leads} insights={insights} filters={filters} onFilters={setFilters} selectedId={leadId} onOpen={openLead} onInsight={i => (i.lead_id ? openLead(i.lead_id) : i.path.find(p => p.id && p.kind === 'org') ? openMap({ kind: 'org', id: i.path.find(p => p.id && p.kind === 'org')!.id! }) : undefined)} />}
       {tab === 'pipeline' && <PipelineView leads={leads} team={team} selectedId={leadId} onOpen={openLead} onChanged={reload} readOnly={readOnly} />}
+      {tab === 'mapping' && <BoardMappingView view={sp.get('bm')} onView={(v: MappingView) => setParams({ bm: v })} team={team.map(t => t.name)} readOnly={readOnly} />}
       {tab === 'paths' && <WarmPathsView leads={leads} selectedId={leadId} onOpen={openLead} onPerson={id => openMap({ kind: 'person', id })} />}
       {tab === 'people' && <PeopleView key={`${sp.get('kind') ?? ''}|${sp.get('q') ?? ''}`} selectedId={personId} onOpen={openPerson} onOpenLead={openLead} onFocus={openMap} initialQ={sp.get('q') ?? ''} initialKinds={sp.get('kind') ? [sp.get('kind')!] : []} />}
       {tab === 'map' && <MapView focus={focus} onFocus={f => setParams({ focus: f ? `${f.kind}:${f.id}` : null })} onOpenLead={openLead} onOpenPerson={openPerson} />}
