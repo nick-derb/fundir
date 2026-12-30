@@ -12,16 +12,17 @@ const nextConfig: NextConfig = {
       static: 30,
     },
   },
-  // Homepage is the Claude Design landing, served as a self-contained static
-  // export (public/landing/index.html, built by scripts/build-landing.mjs).
-  // beforeFiles wins over the app router, so "/" renders the design directly.
-  // Homepage + the request-access page are the Claude Design pages, served as
-  // self-contained static exports (public/landing, public/request-access, built
-  // by scripts/build-*.mjs). beforeFiles wins over the app router.
+  // The home page is static HTML in public/landing-v2 (no build step; see
+  // docs/landing-v2.md). The request-access page is a Claude Design export
+  // (public/request-access, built by scripts/build-request-access.mjs).
+  // beforeFiles wins over the app router. The previous home page is still in
+  // public/landing: point "/" back at '/landing/index.html' to restore it. Its
+  // support.js, ds-base.js and assets are also used by request-access and
+  // onboarding, so keep that folder.
   async rewrites() {
     return {
       beforeFiles: [
-        { source: '/', destination: '/landing/index.html' },
+        { source: '/', destination: '/landing-v2/index.html' },
         { source: '/onboarding', destination: '/request-access/index.html' },
       ],
       afterFiles: [],
