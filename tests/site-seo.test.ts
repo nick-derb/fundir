@@ -49,7 +49,7 @@ describe('sitemap.xml', () => {
 
   it('only lists pages that exist', () => {
     const fileFor: Record<string, string> = {
-      '/': 'public/landing/index.html', '/onboarding': 'public/request-access/index.html',
+      '/': 'public/landing-v2/index.html', '/onboarding': 'public/request-access/index.html',
       '/about': 'app/(site)/about/page.tsx', '/privacy': 'app/privacy/page.tsx', '/terms': 'app/terms/page.tsx',
     };
     for (const p of PUBLIC_PAGES) expect(existsSync(join(root, fileFor[p.path] ?? `missing${p.path}`)), p.path).toBe(true);
@@ -57,7 +57,7 @@ describe('sitemap.xml', () => {
 });
 
 describe('the static pages as built (scripts/build-landing.mjs, build-request-access.mjs)', () => {
-  const landing = read('public/landing/index.html');
+  const landing = read('public/landing-v2/index.html');
   const access = read('public/request-access/index.html');
   const meta = (html: string, key: string) => html.match(new RegExp(`<meta (?:name|property)="${key}" content="([^"]*)"`))?.[1];
   const canonical = (html: string) => html.match(/<link rel="canonical" href="([^"]+)"/)?.[1];
@@ -99,6 +99,14 @@ describe('the static pages as built (scripts/build-landing.mjs, build-request-ac
     expect(access).toContain("fetch('/api/request-access'");
     expect(existsSync(join(root, 'public/request-access/RequestAccess.dc.html'))).toBe(false);
     expect(existsSync(join(root, 'templates/request-access/RequestAccess.dc.html'))).toBe(true);
+  });
+
+  it('serve the page at "/" that these tests read, with every file it loads in place', () => {
+    expect(read('next.config.ts')).toContain("{ source: '/', destination: '/landing-v2/index.html' }");
+    const files = [...landing.matchAll(/(?:src|href)="(\/[^"#]+\.(?:js|css|woff2|ico|png))"/g)].map(m => m[1]);
+    expect(files.length).toBeGreaterThan(4);
+    for (const f of files) expect(existsSync(join(root, 'public', f)) || existsSync(join(root, 'app', f)), f).toBe(true);
+    expect(landing).not.toMatch(/https:\/\/(unpkg|fonts\.googleapis|cdn)/);
   });
 
   it('can be rebuilt without doubling anything', () => {
