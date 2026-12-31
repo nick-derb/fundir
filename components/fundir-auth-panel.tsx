@@ -1,50 +1,43 @@
 'use client';
 
 /* ==================================================================
-   FundirAuthPanel — sign in / create account (presentational).
+   FundirAuthPanel: sign in / create account (presentational).
 
-   Integration notes (vs. the original .jsx drop):
-   - Inter is self-hosted via Fontsource (no Google @import — Turbopack
-     can't fetch fonts at build here). Family: 'Inter Variable'.
-   - Purely presentational: it owns email/password field state, but all
-     auth goes through the callbacks (onProvider / onSubmit / onForgot),
-     which app/login/page.tsx wires to the EXISTING Supabase client. No
-     second auth client is introduced.
-   - error / notice / submitting / busyProvider are passed in so the
-     panel can show the same feedback the old page did.
+   Same paper, header, type and glyph mark as the home page
+   (public/landing-v2) and the request-access page, so moving between
+   the three feels like one site. The artwork is GlyphMark, which also
+   shows progress: it fills with ink while `submitting` or
+   `busyProvider` is set.
 
-   ARTWORK
-     One image, used twice, by path. Inset panel = crisp (object-fit
-     cover). Page backdrop = same file at near-natural framing (whole
-     skyline visible), softly blurred — the source is already pixel-art,
-     so it reads pixelated without a zoom. Drop the file at heroSrc; a
-     bad path fails quietly to a flat sage block.
+   Purely presentational: it owns email/password field state, but all
+   auth goes through the callbacks (onProvider / onSubmit / onForgot),
+   which app/login/page.tsx wires to the EXISTING Supabase client. No
+   second auth client is introduced. error / notice / submitting /
+   busyProvider are passed in.
+
+   Type comes from the tokens in globals.css (--font-sans,
+   --font-display, --font-mono), loaded once in app/layout.tsx.
 ================================================================== */
 
-import { useState } from 'react';
-import '@fontsource-variable/inter';
+import { useId, useState } from 'react';
+import { GlyphMark } from '@/components/glyph-mark';
 
-const SAGE = '#66977F';
-const SAGE_DEEP = '#4E7A64';
-const CARD = '#F4F4F1';
-const FIELD = '#E9E9E4';
-const HAIR = '#DCDCD5';
-const INK = '#141614';
-const MUTED = '#6A6F6B';
+const SAGE = '#659A80';
+const PAPER = '#F7F8F7';
+const INK = '#101917';
+const BODY = '#4C5B55';
+const MUTED = '#64726C';
+const ACCENT = '#0C6B5A';
+const RULE = '#CFD7D3';
 const ERR = '#A64B42';
 
 /* Traced from the supplied logo file — do not redraw. */
 const MARK_PATH =
   'M169.6 296.9C137.7 292.2 108.4 277.8 85.7 255.5C63.0 233.2 48.1 204.5 42.6 172.8L41.9 169.0L80.0 169.0C115.9 169.0 118.1 169.1 117.6 170.8C116.8 173.5 105.0 235.2 105.0 236.7C105.0 238.6 143.8 238.6 144.5 236.8C144.8 236.1 147.7 221.3 151.0 204.0C154.4 186.7 157.3 171.7 157.6 170.8C158.1 169.1 160.1 169.0 181.8 169.0C206.8 169.0 211.5 168.4 219.8 164.1C229.6 159.1 238.7 145.7 239.8 134.9L240.3 130.0L120.1 130.0L0.0 130.0L0.0 118.0L0.0 106.0L23.6 105.8L47.1 105.5L50.9 95.9C62.5 66.3 81.8 42.4 107.7 25.3C129.5 11.0 153.0 3.0 178.4 1.1C212.4 -1.4 244.5 7.1 273.1 26.2C284.4 33.7 304.2 53.1 311.6 64.0C331.3 92.9 340.1 125.1 337.9 160.0C334.7 210.8 303.8 257.8 258.4 281.2C243.0 289.2 225.9 294.6 208.7 296.9C199.6 298.2 178.2 298.1 169.6 296.9ZM169.2 110.0C169.6 107.5 170.2 104.5 170.5 103.2L171.0 101.0L205.5 101.0L240.0 101.0L240.0 108.1C240.0 114.0 240.3 115.1 241.5 114.6C242.3 114.3 255.8 106.7 271.5 97.7C292.0 85.9 299.7 81.0 298.8 80.3C296.8 78.8 243.7 48.2 241.7 47.4C240.2 46.9 240.0 47.6 240.0 53.9L240.0 61.0L189.3 61.2L138.6 61.5L134.4 83.0C132.1 94.8 129.8 106.9 129.5 109.8L128.8 115.0L148.6 114.8L168.4 114.5L169.2 110.0Z';
 
-function FundirMark({ height = 58 }: { height?: number }) {
+function FundirMark({ height }: { height: number }) {
   return (
-    <svg
-      height={height}
-      viewBox="0 0 339 298"
-      style={{ width: (339 / 298) * height, display: 'block', flex: 'none' }}
-      aria-hidden="true"
-    >
+    <svg height={height} viewBox="0 0 339 298" style={{ width: (339 / 298) * height, display: 'block', flex: 'none' }} aria-hidden="true">
       <path fillRule="evenodd" fill={SAGE} d={MARK_PATH} />
     </svg>
   );
@@ -91,244 +84,181 @@ function MicrosoftSquares() {
 }
 
 const CSS = `
-.fa-root{position:relative;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:40px 24px;
-  font-family:'Inter Variable','Inter',system-ui,-apple-system,'Segoe UI',sans-serif;color:${INK};overflow:hidden;background:#CFD6CC}
+.fa-root{min-height:100dvh;display:flex;flex-direction:column;background:${PAPER};color:${INK};font-family:var(--font-sans);font-size:15px;line-height:1.6;overflow-x:clip}
+.fa-root *{box-sizing:border-box}
+.fa-root :focus-visible{outline:2px solid ${ACCENT};outline-offset:3px;border-radius:3px}
 
-/* backdrop: same file at near-natural framing (whole skyline visible), softly
-   blurred. The source is already pixel-art, so it reads pixelated without a zoom.
-   The slight scale hides the blur's feathered edges. */
-.fa-bg{position:absolute;inset:0;overflow:hidden}
-.fa-bg img{width:100%;height:100%;object-fit:cover;transform:scale(1.03);transform-origin:50% 45%;
-  filter:blur(3px)}
-.fa-bg::after{content:'';position:absolute;inset:0;background:rgba(243,243,238,.22)}
+/* the same bar and header as the home page */
+.fa-bar{flex:none;height:34px;background:${INK};color:#EDF2EF;display:flex;align-items:center;justify-content:center;gap:20px;font-size:12.5px;line-height:1;padding:0 16px;white-space:nowrap}
+.fa-bar>span:first-child{display:flex;align-items:center;gap:7px}
+.fa-bar i{width:6px;height:6px;border-radius:50%;background:${SAGE};flex:none}
+.fa-bar a{color:inherit;text-decoration:underline;text-underline-offset:3px;text-decoration-color:rgba(230,235,232,.45)}
+.fa-bar a:hover{color:#9ED6BA}
+.fa-bar>span:last-child{color:#A6BCB0}
+.fa-root .fa-bar :focus-visible{outline-color:#9ED6BA}
+.fa-head{flex:none;height:64px;padding:0 40px;display:flex;align-items:center;justify-content:space-between}
+.fa-brand{display:flex;align-items:center;gap:10px;color:inherit;text-decoration:none}
+.fa-brand span{font-size:16px;font-weight:600;letter-spacing:-.01em;line-height:1}
+.fa-back{display:inline-flex;align-items:center;gap:8px;background:none;border:0;padding:8px 0;cursor:pointer;font:inherit;font-size:14px;color:${INK};opacity:.78;transition:opacity .15s}
+.fa-back:hover{opacity:1}
 
-.fa-card{position:relative;display:flex;width:100%;max-width:1180px;background:${CARD};border-radius:26px;
-  box-shadow:0 30px 70px rgba(20,26,22,.24);overflow:hidden}
-.fa-art{position:relative;flex:0 0 50%;margin:14px 0 14px 14px;border-radius:var(--radius);overflow:hidden;background:#BFC8BE}
-.fa-art img{width:100%;height:100%;object-fit:cover;display:block}
-.fa-pane{flex:1;display:flex;flex-direction:column;padding:40px 64px 44px}
+.fa-main{flex:1;width:100%;max-width:1320px;margin:0 auto;padding:24px 40px 56px;display:grid;grid-template-columns:minmax(0,420px) minmax(0,1fr);gap:clamp(40px,7vw,112px);align-items:center}
+.fa-title{font-family:var(--font-display);font-weight:400;font-size:clamp(2.6rem,4.6vw,4rem);line-height:1.02;letter-spacing:-.02em;margin:0}
+.fa-lede{margin:16px 0 30px;font-size:15px;line-height:1.7;color:${BODY};text-wrap:balance}
+.fa-art{position:relative;height:min(74vh,680px);min-height:360px}
+.fa-art canvas{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}
 
-.fa-back{align-self:flex-start;display:inline-flex;align-items:center;gap:9px;background:none;border:0;padding:0;
-  cursor:pointer;font:inherit;font-size:15px;font-weight:500;color:${INK};line-height:1}
-.fa-back:hover{color:${SAGE_DEEP}}
-.fa-back:focus-visible{outline:2px solid ${SAGE};outline-offset:4px;border-radius:4px}
-
-.fa-body{margin-top:56px;max-width:460px;width:100%}
-.fa-eyebrow{font-size:17px;line-height:1;color:${MUTED};margin:0 0 20px}
-
-/* the lockup is the headline */
-.fa-lock{display:flex;align-items:center;gap:14px;margin:0 0 44px}
-.fa-wordmark{font-size:46px;font-weight:500;letter-spacing:-.035em;line-height:1;color:${INK}}
-.fa-wordmark span{font-weight:400;color:${SAGE}}
-
-.fa-msg{margin:0 0 20px;font-size:13.5px;line-height:1.4}
+.fa-msg{margin:0 0 20px;padding-left:14px;border-left:2px solid currentColor;font-size:14.5px;line-height:1.5}
 .fa-msg.err{color:${ERR}}
-.fa-msg.ok{color:${SAGE_DEEP}}
+.fa-msg.ok{color:${ACCENT}}
 
-.fa-sso{display:flex;flex-direction:column;gap:12px;margin-bottom:32px}
-.fa-provider{display:flex;align-items:center;justify-content:center;gap:11px;width:100%;height:52px;background:#fff;
-  border:1px solid ${HAIR};border-radius:var(--radius);cursor:pointer;font:inherit;font-size:15px;font-weight:500;color:${INK};
-  transition:border-color .15s ease,background .15s ease}
-.fa-provider:hover{border-color:#BFC4BB;background:#FCFCFA}
-.fa-provider:focus-visible{outline:2px solid ${SAGE};outline-offset:2px}
-.fa-provider:disabled{opacity:.55;cursor:not-allowed}
+.fa-sso{display:grid;gap:10px}
+.fa-provider{display:flex;align-items:center;justify-content:center;gap:11px;width:100%;height:50px;background:#fff;border:1px solid ${RULE};border-radius:999px;cursor:pointer;font:inherit;font-weight:500;color:${INK};transition:border-color .15s,background .15s}
+.fa-provider:hover:not(:disabled){border-color:${SAGE}}
+.fa-root .fa-provider:focus-visible,.fa-root .fa-submit:focus-visible{border-radius:999px}
+.fa-provider:disabled{cursor:default}
+.fa-provider:disabled:not([aria-busy=true]){opacity:.5}
+.fa-provider[aria-busy=true]{border-color:${ACCENT};color:${ACCENT}}
 
-.fa-or{display:flex;align-items:center;gap:14px;margin:0 0 32px;color:${MUTED};font-size:13px;line-height:1}
-.fa-or::before,.fa-or::after{content:'';flex:1;height:1px;background:${HAIR}}
+.fa-or{display:flex;align-items:center;gap:14px;margin:24px 0 20px;color:${MUTED};font-size:13.5px;line-height:1}
+.fa-or::before,.fa-or::after{content:'';flex:1;height:1px;background:${RULE}}
 
-.fa-field{display:block;width:100%;height:52px;background:${FIELD};border:1px solid transparent;border-radius:var(--radius);
-  padding:0 18px;font:inherit;font-size:15px;color:${INK};margin-bottom:12px}
-.fa-field::placeholder{color:#8C918C}
-.fa-field:focus{outline:none;border-color:${SAGE};background:#F2F3EF}
-
+.fa-label{display:block;font-size:14px;font-weight:500;line-height:1.3;margin-bottom:7px}
+.fa-field{display:block;width:100%;height:48px;background:#fff;border:1px solid ${RULE};border-radius:5px;padding:0 14px;font:inherit;font-size:16px;color:${INK};transition:border-color .15s,box-shadow .15s}
+.fa-field::placeholder{color:#8B968F}
+.fa-root .fa-field:focus{outline:none;border-color:${SAGE};box-shadow:0 0 0 3px rgba(101,154,128,.16);border-radius:5px}
+.fa-row{display:flex;align-items:baseline;justify-content:space-between;margin-top:16px}
 .fa-pw{position:relative}
-.fa-pw .fa-field{padding-right:48px}
-.fa-eye{position:absolute;top:0;right:6px;height:52px;width:40px;display:flex;align-items:center;justify-content:center;
-  background:none;border:0;padding:0;color:#8C918C;cursor:pointer;border-radius:var(--radius)}
+.fa-pw .fa-field{padding-right:50px}
+.fa-eye{position:absolute;top:0;right:2px;height:48px;width:44px;display:flex;align-items:center;justify-content:center;background:none;border:0;padding:0;color:${MUTED};cursor:pointer}
 .fa-eye:hover,.fa-eye[aria-pressed="true"]{color:${INK}}
-.fa-eye:focus-visible{outline:2px solid ${SAGE};outline-offset:-4px}
+.fa-root .fa-eye:focus-visible{outline-offset:-6px}
 .fa-eye svg{width:18px;height:18px;display:block}
 
-.fa-forgot{align-self:flex-end;display:block;margin:-4px 0 0 auto;background:none;border:0;padding:0;
-  font:inherit;font-size:13px;font-weight:500;color:${SAGE_DEEP};cursor:pointer}
-.fa-forgot:hover{text-decoration:underline}
-.fa-forgot:focus-visible{outline:2px solid ${SAGE};outline-offset:3px;border-radius:3px}
-
-.fa-submit{width:100%;height:52px;background:${SAGE};color:#fff;border:0;border-radius:var(--radius);cursor:pointer;
-  font:inherit;font-size:15px;font-weight:600;margin-top:12px;transition:background .15s ease}
-.fa-submit:hover{background:${SAGE_DEEP}}
-.fa-submit:focus-visible{outline:2px solid ${SAGE_DEEP};outline-offset:3px}
-.fa-submit:disabled{opacity:.6;cursor:not-allowed}
-
-.fa-alt{margin:32px 0 0;font-size:14.5px;line-height:1;color:${MUTED}}
-.fa-link{background:none;border:0;padding:0;font:inherit;font-size:14.5px;font-weight:600;color:${SAGE_DEEP};cursor:pointer}
-.fa-link:hover{text-decoration:underline}
-.fa-link:focus-visible{outline:2px solid ${SAGE};outline-offset:3px;border-radius:3px}
+.fa-link{background:none;border:0;padding:0;font:inherit;font-size:14px;font-weight:500;color:${ACCENT};cursor:pointer}
+.fa-link:hover{text-decoration:underline;text-underline-offset:3px}
+.fa-submit{width:100%;height:50px;margin-top:22px;background:${INK};color:${PAPER};border:0;border-radius:999px;cursor:pointer;font:inherit;font-weight:500;transition:background .2s}
+.fa-submit:hover:not(:disabled){background:${ACCENT}}
+.fa-submit:disabled{cursor:default;opacity:.6}
+.fa-submit[aria-busy=true]{opacity:1;background:${ACCENT}}
+.fa-alt{margin:24px 0 0;font-size:14.5px;color:${BODY}}
+.fa-alt .fa-link{font-size:inherit}
 
 @media (max-width:900px){
-  .fa-card{flex-direction:column}
-  .fa-art{flex:0 0 200px;margin:14px 14px 0}
-  .fa-pane{padding:28px 26px 32px}
-  .fa-body{margin-top:32px;max-width:none}
-  .fa-lock{margin-bottom:32px;gap:12px}
-  .fa-wordmark{font-size:36px}
-  .fa-bg img{transform:scale(1.1);filter:blur(3px)}
+  .fa-main{grid-template-columns:minmax(0,1fr);gap:20px;padding:8px 40px 56px;max-width:540px;align-content:start}
+  .fa-art{order:-1;height:clamp(150px,24vh,260px);min-height:0}
+  .fa-lede{margin:12px 0 24px}
 }
+@media (max-width:560px){
+  .fa-bar{font-size:12px;gap:14px}.fa-bar .fa-wide{display:none}
+  .fa-head{height:58px;padding:0 22px}
+  .fa-main{padding:4px 22px 40px}
+  .fa-title{font-size:clamp(2.3rem,10.5vw,2.8rem)}
+}
+@media (max-width:900px) and (max-height:700px){.fa-art{height:112px}}
+@media (min-width:901px) and (max-height:760px){.fa-main{padding-top:0;padding-bottom:28px}.fa-title{font-size:2.9rem}.fa-lede{margin:10px 0 20px}.fa-or{margin:18px 0 14px}.fa-row{margin-top:12px}.fa-submit{margin-top:18px}.fa-alt{margin-top:16px}}
 @media (prefers-reduced-motion:reduce){.fa-root *{transition:none!important}}
 `;
 
 export type AuthProvider = 'microsoft' | 'google';
 
 export interface FundirAuthPanelProps {
-  /** Point this at the asset in the repo (public/…). */
-  heroSrc?: string;
-  logoSrc?: string | null;
   mode?: 'signin' | 'register';
-  copy?: { eyebrow?: string };
   error?: string;
   notice?: string;
   submitting?: boolean;
   busyProvider?: AuthProvider | null;
   onBack?: () => void;
-  onProvider?: (p: AuthProvider) => void;
-  onSubmit?: (v: { email: string; password: string; mode: string }) => void;
+  onProvider: (p: AuthProvider) => void;
+  onSubmit: (v: { email: string; password: string; mode: string }) => void;
   onForgot?: (email: string) => void;
   onSwitchMode?: () => void;
 }
 
 export function FundirAuthPanel({
-  heroSrc = '/images/login-chicago-currency.png',
-  logoSrc = null,
-  mode = 'signin',
-  copy,
-  error,
-  notice,
-  submitting = false,
-  busyProvider = null,
-  onBack,
-  onProvider = (p) => console.log('sso:', p),
-  onSubmit = (v) => console.log('submit:', v),
-  onForgot,
-  onSwitchMode,
+  mode = 'signin', error, notice, submitting = false, busyProvider = null,
+  onBack, onProvider, onSubmit, onForgot, onSwitchMode,
 }: FundirAuthPanelProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [artFailed, setArtFailed] = useState(false);
+  const id = useId();
   const register = mode === 'register';
   const busy = submitting || !!busyProvider;
-
-  const eyebrow = copy?.eyebrow ?? (register ? 'Create your account for' : 'Sign in to');
-  const submit = () => onSubmit({ email, password, mode });
 
   return (
     <div className="fa-root">
       <style dangerouslySetInnerHTML={{ __html: CSS }} />
 
-      <div className="fa-bg" aria-hidden="true">
-        {!artFailed && <img src={heroSrc} alt="" />}
-      </div>
-
-      <div className="fa-card">
-        <div className="fa-art">
-          {!artFailed && (
-            <img
-              src={heroSrc}
-              alt="Chicago skyline rendered in currency"
-              onError={() => setArtFailed(true)}
-            />
-          )}
+      <header>
+        <div className="fa-bar">
+          <span><i />In beta testing with <a href="https://chicagoyouthcenters.org" target="_blank" rel="noopener">Chicago Youth Centers<span className="fa-wide"> (CYC)</span></a></span>
+          <span>Chicago, IL</span>
         </div>
-
-        <div className="fa-pane">
+        <div className="fa-head">
+          {/* The home page is static HTML behind a rewrite, so this is a plain link rather than a client-side one. */}
+          <a className="fa-brand" href="/" aria-label="Fundir home"><FundirMark height={26} /><span>Fundir</span></a>
           <button className="fa-back" type="button" onClick={onBack}>
-            <svg width="17" height="14" viewBox="0 0 17 14" fill="none" aria-hidden="true">
+            <svg width="15" height="12" viewBox="0 0 17 14" fill="none" aria-hidden="true">
               <path d="M7 1L1 7l6 6M1 7h15" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
             Back
           </button>
+        </div>
+      </header>
 
-          <div className="fa-body">
-            <p className="fa-eyebrow">{eyebrow}</p>
+      <main className="fa-main">
+        <div>
+          <h1 className="fa-title">{register ? 'Create your account.' : 'Sign in to Fundir.'}</h1>
+          <p className="fa-lede">{register ? 'Use your work account, or choose an email and password.' : 'Use your work account, or the email and password you set up.'}</p>
 
-            <div className="fa-lock">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              {logoSrc ? <img src={logoSrc} alt="fundir" height="58" /> : <FundirMark height={58} />}
-              <span className="fa-wordmark">
-                fundir<span>.ai</span>
-              </span>
+          {error ? <p className="fa-msg err" role="alert">{error}</p> : null}
+          {notice ? <p className="fa-msg ok" role="status">{notice}</p> : null}
+
+          <div className="fa-sso">
+            <button className="fa-provider" type="button" disabled={busy} aria-busy={busyProvider === 'microsoft'} onClick={() => onProvider('microsoft')}>
+              <MicrosoftSquares />
+              {busyProvider === 'microsoft' ? 'Opening Microsoft…' : 'Continue with Microsoft'}
+            </button>
+            <button className="fa-provider" type="button" disabled={busy} aria-busy={busyProvider === 'google'} onClick={() => onProvider('google')}>
+              <GoogleG />
+              {busyProvider === 'google' ? 'Opening Google…' : 'Continue with Google'}
+            </button>
+          </div>
+
+          <div className="fa-or">or use your email</div>
+
+          <form noValidate onSubmit={(e) => { e.preventDefault(); if (!busy) onSubmit({ email, password, mode }); }}>
+            <label className="fa-label" htmlFor={`${id}-email`}>Email</label>
+            <input id={`${id}-email`} name="email" className="fa-field" type="email" autoComplete="email" placeholder="you@organization.org"
+              value={email} onChange={(e) => setEmail(e.target.value)} />
+
+            <div className="fa-row">
+              <label className="fa-label" htmlFor={`${id}-password`}>Password</label>
+              {!register && onForgot ? <button className="fa-link" type="button" onClick={() => onForgot(email)}>Forgot password?</button> : null}
             </div>
-
-            {error ? <p className="fa-msg err" role="alert">{error}</p> : null}
-            {notice ? <p className="fa-msg ok" role="status">{notice}</p> : null}
-
-            <div className="fa-sso">
-              <button className="fa-provider" type="button" disabled={busy}
-                aria-busy={busyProvider === 'microsoft'} onClick={() => onProvider('microsoft')}>
-                <MicrosoftSquares />
-                {busyProvider === 'microsoft' ? 'Redirecting…' : 'Continue with Microsoft'}
-              </button>
-              <button className="fa-provider" type="button" disabled={busy}
-                aria-busy={busyProvider === 'google'} onClick={() => onProvider('google')}>
-                <GoogleG />
-                {busyProvider === 'google' ? 'Redirecting…' : 'Continue with Google'}
-              </button>
-            </div>
-
-            <div className="fa-or">or use your email</div>
-
-            <input
-              className="fa-field"
-              type="email"
-              autoComplete="email"
-              placeholder="Enter email"
-              aria-label="Email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-            />
             <div className="fa-pw">
-              <input
-                className="fa-field"
-                type={showPassword ? 'text' : 'password'}
-                autoComplete={register ? 'new-password' : 'current-password'}
-                placeholder={register ? 'Create a password' : 'Enter password'}
-                aria-label="Password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && submit()}
-              />
-              <button
-                className="fa-eye"
-                type="button"
-                onClick={() => setShowPassword((v) => !v)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                aria-pressed={showPassword}
-                title={showPassword ? 'Hide password' : 'Show password'}
-                tabIndex={-1}
-              >
+              <input id={`${id}-password`} name="password" className="fa-field" type={showPassword ? 'text' : 'password'}
+                autoComplete={register ? 'new-password' : 'current-password'} value={password} onChange={(e) => setPassword(e.target.value)} />
+              <button className="fa-eye" type="button" onClick={() => setShowPassword((v) => !v)} aria-pressed={showPassword}
+                aria-label="Show password" title={showPassword ? 'Hide password' : 'Show password'}>
                 {showPassword ? <EyeOffIcon /> : <EyeIcon />}
               </button>
             </div>
 
-            {!register && onForgot ? (
-              <button className="fa-forgot" type="button" onClick={() => onForgot(email)}>
-                Forgot password?
-              </button>
-            ) : null}
-
-            <button className="fa-submit" type="button" disabled={busy} onClick={submit}>
+            <button className="fa-submit" type="submit" disabled={busy} aria-busy={submitting}>
               {submitting ? (register ? 'Creating…' : 'Signing in…') : register ? 'Create account' : 'Sign in'}
             </button>
+          </form>
 
-            <p className="fa-alt">
-              {register ? 'Already have an account? ' : "Don't have an account? "}
-              <button className="fa-link" type="button" onClick={onSwitchMode}>
-                {register ? 'Sign in' : 'Request access'}
-              </button>
-            </p>
-          </div>
+          <p className="fa-alt">
+            {register ? 'Already have an account? ' : "Don't have an account? "}
+            <button className="fa-link" type="button" onClick={onSwitchMode}>{register ? 'Sign in' : 'Request access'}</button>
+          </p>
         </div>
-      </div>
+
+        <div className="fa-art"><GlyphMark busy={busy} /></div>
+      </main>
     </div>
   );
 }
